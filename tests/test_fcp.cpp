@@ -415,3 +415,148 @@ TEST(FcpEncodeCfgSet, GivenNoReqSetInCommon_WhenEncodingCfgSet_ReturnsNoMessage)
     EXPECT_FALSE(fcp.encode_cfg_set("master", "cfg_1", "interface", CFG_VALUE)
             .has_value());
 }
+
+/*
+ * Message encoding constants.
+ *
+ * torques: four signed 16 bit signals, scale 0.001 (Nm), one per wheel:
+ *   fl: bits  0-15 | fr: bits 16-31 | rl: bits 32-47 | rr: bits 48-63
+ * pedals: two unsigned 16 bit signals, scale 0.01 (%):
+ *   throttle: bits 0-15 | brake: bits 16-31
+ */
+static constexpr uint16_t CAR_ID = 13;
+static constexpr uint16_t TORQUES_ID = 4;
+static constexpr uint16_t PEDALS_ID = 3;
+
+static json make_scaled_signal(std::string name, int start, int length,
+    double scale, std::string type)
+{
+    json signal = make_signal(name, start, length);
+    signal["scale"] = scale;
+    signal["type"] = type;
+    return signal;
+}
+
+/* Builds a valid FCP config whose "car" device sends the torques and pedals messages. */
+static json make_config_with_msgs()
+{
+    json config = make_config(SEND_CMD_ID);
+
+    json car = make_device_json("car", CAR_ID);
+    car["msgs"]["torques"] = json { { "name", "torques" },
+        { "id", TORQUES_ID },
+        { "dlc", 8 },
+        { "frequency", 0 },
+        { "signals", json { { "torque_fl", make_scaled_signal("torque_fl", 0, 16, 0.001, "signed") }, { "torque_fr", make_scaled_signal("torque_fr", 16, 16, 0.001, "signed") }, { "torque_rl", make_scaled_signal("torque_rl", 32, 16, 0.001, "signed") }, { "torque_rr", make_scaled_signal("torque_rr", 48, 16, 0.001, "signed") } } } };
+    car["msgs"]["pedals"] = json { { "name", "pedals" },
+        { "id", PEDALS_ID },
+        { "dlc", 4 },
+        { "frequency", 0 },
+        { "signals", json { { "throttle", make_scaled_signal("throttle", 0, 16, 0.01, "unsigned") }, { "brake", make_scaled_signal("brake", 16, 16, 0.01, "unsigned") } } } };
+    config["devices"]["car"] = car;
+
+    return config;
+}
+
+TEST(FcpEncodeMsg, GivenFractionalSignedSignals_WhenEncodingMsg_PayloadCarriesScaledValues)
+{
+    Fcp fcp;
+    fcp.decompile(make_config_with_msgs());
+
+    std::optional<CanData> msg = fcp.encode_msg("car", "torques",
+        { { "torque_fl", 1.5 }, { "torque_fr", 2.345 }, { "torque_rl", 10.0 }, { "torque_rr", 0.25 } });
+
+    ASSERT_TRUE(msg.has_value());
+    EXPECT_EQ(msg->get_data(0), (uint16_t)1500);
+    EXPECT_EQ(msg->get_data(1), (uint16_t)2345);
+    EXPECT_EQ(msg->get_data(2), (uint16_t)10000);
+    EXPECT_EQ(msg->get_data(3), (uint16_t)250);
+}
+
+TEST(FcpEncodeMsg, GivenNegativeSignedSignal_WhenEncodingMsg_SignalsAboveItAreUnchanged)
+{
+    Fcp fcp;
+    fcp.decompile(make_config_with_msgs());
+
+    std::optional<CanData> msg = fcp.encode_msg("car", "torques",
+        { { "torque_fl", -1.5 }, { "torque_fr", 2.345 }, { "torque_rl", -10.0 }, { "torque_rr", 0.25 } });
+
+    ASSERT_TRUE(msg.has_value());
+    /* Two's complement in each signal's own 16 bits only */
+    EXPECT_EQ(msg->get_data(0), (uint16_t)-1500);
+    EXPECT_EQ(msg->get_data(1), (uint16_t)2345);
+    EXPECT_EQ(msg->get_data(2), (uint16_t)-10000);
+    EXPECT_EQ(msg->get_data(3), (uint16_t)250);
+}
+
+TEST(FcpEncodeMsg, GivenNegativeFractionalSignedSignals_WhenDecodingEncodedMsg_ValuesRoundTrip)
+{
+    Fcp fcp;
+    fcp.decompile(make_config_with_msgs());
+
+    std::optional<CanData> msg = fcp.encode_msg("car", "torques",
+        { { "torque_fl", -1.5 }, { "torque_fr", -0.001 }, { "torque_rl", -32.768 }, { "torque_rr", 32.767 } });
+    ASSERT_TRUE(msg.has_value());
+
+    DecodedMsg decoded = fcp.decode_msg(*msg);
+    EXPECT_EQ(decoded.first, std::string("torques"));
+    EXPECT_NEAR(decoded.second["torque_fl"], -1.5, 1e-9);
+    EXPECT_NEAR(decoded.second["torque_fr"], -0.001, 1e-9);
+    EXPECT_NEAR(decoded.second["torque_rl"], -32.768, 1e-9);
+    EXPECT_NEAR(decoded.second["torque_rr"], 32.767, 1e-9);
+}
+
+TEST(FcpEncodeMsg, GivenValueBetweenSteps_WhenEncodingMsg_RoundsToTheNearestStep)
+{
+    Fcp fcp;
+    fcp.decompile(make_config_with_msgs());
+
+    std::optional<CanData> msg = fcp.encode_msg("car", "torques",
+        { { "torque_fl", 2.0006 }, { "torque_fr", 2.0004 }, { "torque_rl", -2.0006 }, { "torque_rr", -2.0004 } });
+
+    ASSERT_TRUE(msg.has_value());
+    EXPECT_EQ(msg->get_data(0), (uint16_t)2001);
+    EXPECT_EQ(msg->get_data(1), (uint16_t)2000);
+    EXPECT_EQ(msg->get_data(2), (uint16_t)-2001);
+    EXPECT_EQ(msg->get_data(3), (uint16_t)-2000);
+}
+
+TEST(FcpEncodeMsg, GivenFractionalUnsignedSignals_WhenDecodingEncodedMsg_ValuesRoundTrip)
+{
+    Fcp fcp;
+    fcp.decompile(make_config_with_msgs());
+
+    std::optional<CanData> msg = fcp.encode_msg("car", "pedals",
+        { { "throttle", 45.67 }, { "brake", 0.5 } });
+    ASSERT_TRUE(msg.has_value());
+
+    EXPECT_EQ(msg->get_data(0), (uint16_t)4567);
+    EXPECT_EQ(msg->get_data(1), (uint16_t)50);
+
+    DecodedMsg decoded = fcp.decode_msg(*msg);
+    EXPECT_EQ(decoded.first, std::string("pedals"));
+    EXPECT_NEAR(decoded.second["throttle"], 45.67, 1e-9);
+    EXPECT_NEAR(decoded.second["brake"], 0.5, 1e-9);
+}
+
+TEST(FcpEncodeMsg, GivenNegativeUnsignedSignal_WhenEncodingMsg_EncodesZero)
+{
+    Fcp fcp;
+    fcp.decompile(make_config_with_msgs());
+
+    std::optional<CanData> msg = fcp.encode_msg("car", "pedals",
+        { { "throttle", -20.0 }, { "brake", 30.0 } });
+
+    ASSERT_TRUE(msg.has_value());
+    EXPECT_EQ(msg->get_data(0), (uint16_t)0);
+    EXPECT_EQ(msg->get_data(1), (uint16_t)3000);
+}
+
+TEST(FcpEncodeMsg, GivenUnknownDeviceOrMsg_WhenEncodingMsg_ReturnsNoMessage)
+{
+    Fcp fcp;
+    fcp.decompile(make_config_with_msgs());
+
+    EXPECT_FALSE(fcp.encode_msg("unknown_dev", "torques", {}).has_value());
+    EXPECT_FALSE(fcp.encode_msg("car", "unknown_msg", {}).has_value());
+}

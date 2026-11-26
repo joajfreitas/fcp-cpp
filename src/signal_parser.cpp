@@ -1,5 +1,6 @@
 #include "signal_parser.hpp"
 #include "candata.h"
+#include <math.h>
 #include <string.h>
 
 #ifdef __cplusplus
@@ -122,6 +123,9 @@ int64_t bitfield_sign_conv(uint64_t bitfield, fcp_signal_t signal)
 uint64_t encode_endian_conv(uint64_t word, fcp_signal_t signal);
 uint64_t encode_endian_conv(uint64_t word, fcp_signal_t signal)
 {
+    // Keep only the signal's own bits, so the sign bits of a negative value do not spill into the signals above it
+    word &= bitmask(signal.length);
+
     if (signal.endianess != FCP_BIG) {
         return set_bitfield_little_endian(word, signal);
     } else {
@@ -182,21 +186,33 @@ uint64_t decode_endian_conv(uint64_t word, fcp_signal_t signal)
 
 fcp_type_generic(decode_signal)
 
+/** @fn int64_t encode_round(double value)
+ *  @brief Round a scaled value to the nearest integer, halfway cases away from zero.
+ *  @param value The value, already scaled and offset.
+ */
+int64_t encode_round(double value);
+int64_t encode_round(double value)
+{
+    return (int64_t)llround(value);
+}
+
+// Integer signals are scaled as a double and only then rounded, so the fraction of the value is not lost.
+// A negative value of an unsigned signal is encoded as 0
 #define encode_signal(_type)                                                            \
     uint64_t fcp_encode_signal_##_type(_type value, fcp_signal_t signal)                \
     {                                                                                   \
         signal.scale = 1 / signal.scale;                                                \
         signal.offset = -signal.offset * signal.scale;                                  \
         uint64_t word = 0;                                                              \
+        int64_t raw = 0;                                                                \
         double d32 = 0, d64 = 0;                                                        \
         switch (signal.type) {                                                          \
         case FCP_UNSIGNED:                                                              \
-            return encode_endian_conv(                                                  \
-                apply_linear_uint64_t((uint64_t)value, signal), signal);                \
+            raw = encode_round(apply_linear_double((double)value, signal));             \
+            return encode_endian_conv((uint64_t)(raw < 0 ? 0 : raw), signal);           \
         case FCP_SIGNED:                                                                \
-            return encode_endian_conv((uint64_t)                                        \
-                                          apply_linear_int64_t((int64_t)value, signal), \
-                signal);                                                                \
+            raw = encode_round(apply_linear_double((double)value, signal));             \
+            return encode_endian_conv((uint64_t)raw, signal);                           \
         case FCP_FLOAT:                                                                 \
             d32 = apply_linear_double(value, signal);                                   \
             memcpy(&word, &d32, sizeof(uint32_t));                                      \
