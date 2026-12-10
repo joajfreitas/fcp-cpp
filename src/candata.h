@@ -1,43 +1,30 @@
-#ifndef _CANDATA
-#define _CANDATA
+#ifndef __CANDATA_H__
+#define __CANDATA_H__
 
 #include <array>
 #include <cassert>
-#include <cstdint>
+#include <cstddef>
 #include <stdexcept>
 #include <stdint.h>
 
-inline uint8_t get_dev_id(uint32_t sid) { return (sid & 0x1F); }
-
-inline uint32_t get_msg_id(uint32_t sid) { return (sid >> 5); }
-
 class CanData {
 public:
-    CanData(uint8_t dev_id, uint32_t msg_id, uint8_t dlc,
-        std::array<uint16_t, 4> data, bool extended_frame = false)
-        : sid(CanData::make_sid(dev_id, msg_id))
-        , dlc(dlc)
-        , data(data)
-        , extended_frame(extended_frame)
+    CanData(uint32_t sid, uint8_t dlc, std::array<uint8_t, 8> data, bool extended_frame)
+    : sid(sid & 0x1FFFFFFF)
+    , extended_frame(extended_frame)
+    , dlc(dlc)
+    , data(data)
     {
-
-        assert(data.size() <= 4);
         assert(dlc <= 8);
-        assert(extended_frame == false && sid <= 0x7FF || extended_frame == true && sid <= 0x1FFFFFFF);
+        assert(extended_frame || this->sid <= 0x7FF);
     }
 
-    CanData(uint32_t sid, uint8_t dlc, std::array<uint16_t, 4> data)
-        : sid(sid & 0x1FFFFFFF)
-        , dlc(dlc)
-        , data(data)
-        , extended_frame(CanData::is_extended_frame(sid))
+    CanData(uint32_t sid, uint8_t dlc, std::array<uint8_t, 8> data)
+        : CanData(sid, dlc, data, is_extended_frame(sid))
     {
-        assert(data.size() <= 4);
-        assert(dlc <= 8);
-        assert(extended_frame == false && sid <= 0x7FF || extended_frame == true); // No need to check if sid <= 0x1FFFFFFF since we already masked it, removing bits 29-31, since these flags are not needed to identify the message, and are only used for the bus
     }
 
-    /**
+    /**return sid;
      * @brief Get the SID of the CanData object.
      *
      * @return uint32_t
@@ -58,47 +45,43 @@ public:
     /**
      * @brief Get the data array of the CanData object.
      *
-     * @return std::array<uint16_t, 4>
-     * @details No more than 4 data elements are allowed in the array.
+     * @return std::array<uint8_t, 8>
+     * @details No more than 8 data elements are allowed in the array.
      */
-    std::array<uint16_t, 4> get_data() { return data; }
+    const std::array<uint8_t, 8>& get_data() const { return data; }
 
     /**
      * @brief Get the data at a specific index of the CanData object.
      *
      * @param index The index of the data to get.
      *
-     * @return uint16_t
+     * @return uint8_t
      * @throws std::out_of_range if the index is out of range.
      */
-    uint16_t get_data(uint8_t index) { return data.at(index); }
+    uint8_t get_data(uint8_t index) const { return data.at(index); }
 
     /**
      * @brief Get the data length code (DLC) of the CanData object.
      *
      * @return uint8_t
      * @details The DLC is the number of data bytes in the message.
-     * @details The DLC value are between 0-8, but take into consideration that
-     * the data array is only 4 fields, this is due to the structure of a
-     * CAN_frame (data = 8 * uint8_t) when our structure is 4*uint16_t
+     * @details The DLC value are between 0-8
      */
-    uint8_t get_dlc() { return dlc; }
+    uint8_t get_dlc() const { return dlc; }
+
+    uint64_t get_word() const
+    {
+        uint64_t w = 0;
+        for (size_t i = 0; i < 8 && i < dlc; ++i)
+            w |= (uint64_t)data[i] << (8 * i);
+        return w;
+    }
 
 private:
     uint32_t sid = 0;
     bool extended_frame = false;
     uint8_t dlc = 8;
-    std::array<uint16_t, 4> data = { 0, 0, 0, 0 };
-
-    static constexpr uint32_t make_sid(uint8_t dev_id, uint32_t msg_id)
-    {
-        return (msg_id << 5) | dev_id;
-    }
-
-    static constexpr uint32_t make_sid(uint8_t dev_id, uint8_t msg_id)
-    {
-        return (msg_id << 5) | dev_id;
-    }
+    std::array<uint8_t, 8> data = { 0, 0, 0, 0, 0, 0, 0, 0 };
 
     static constexpr bool is_extended_frame(uint32_t sid)
     {
