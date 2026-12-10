@@ -9,16 +9,18 @@
 extern "C" {
 #endif
 
-typedef enum _fcp_endianess {
+typedef enum _fcp_endianness {
     FCP_LITTLE,
     FCP_BIG
-} fcp_endianess_t;
+} fcp_endianness_t;
 
 typedef enum _fcp_type {
     FCP_UNSIGNED,
     FCP_SIGNED,
     FCP_FLOAT,
-    FCP_DOUBLE
+    FCP_DOUBLE,
+	FCP_ENUM,
+	FCP_STRUCT
 } fcp_type_t;
 
 typedef struct _signal {
@@ -27,7 +29,7 @@ typedef struct _signal {
 	double scale;
 	double offset;
 	fcp_type_t type;
-	fcp_endianess_t endianess;
+	fcp_endianness_t endianness;
 } fcp_signal_t;
 
 uint64_t bitmask(unsigned length);
