@@ -1,71 +1,74 @@
 #include "fcp_device.hpp"
-#include "fcp.hpp"
-#include "fcp_command.hpp"
+#include "fcp_protocol.hpp"
+#include "fcp_method.hpp"
 #include "fcp_message.hpp"
-#include "json.hpp"
+#include <ranges>
+#include <stdbool.h>
 #include <iostream>
 
-using json = nlohmann::json;
-
-std::map<int, FcpMessage*> FcpDevice::decompile(json j)
+void FcpDevice::decompile(const py::object& data, const py::object& fcp)
 {
+    py::module encoding = py::module_::import("fcp.encoding");
+    py::object pec = encoding.attr("PackedEncoderContext")(py::bool_(true), py::bool_(true));
+    py::object encoder = encoding.attr("make_encoder")("packed", fcp, pec);
 
-    std::map<int, FcpMessage*> msgs;
+    this->name = py::cast<std::string>(data.attr("name"));
 
-    this->id = j["id"];
-    this->name = j["name"];
+    auto device_fields = py::cast<py::dict>(data.attr("fields"));
+    auto protocols = py::cast<py::dict>(device_fields["protocols"]);
 
-    for (auto& el : j["msgs"].items()) {
-        FcpMessage* fcp_msg = new FcpMessage;
-        fcp_msg->decompile(el.value());
-        this->msgs[el.key()] = fcp_msg;
+    for (const auto& [protocol, values]: protocols) {
+        auto* fcp_protocol = new FcpProtocol;
 
-        int sid = (fcp_msg->id << 5) + this->id;
-        msgs[sid] = fcp_msg;
+        auto protocol_name = py::cast<std::string>(protocol);
+        auto data = py::reinterpret_borrow<py::object>(values);
+
+        fcp_protocol->decompile(data, encoder, protocol_name, fcp);
+        this->protocols[protocol_name] = fcp_protocol;
     }
-
-    for (auto& el : j["cmds"].items()) {
-        FcpCommand fcp_cmd;
-        fcp_cmd.decompile(el.value());
-        this->cmds[el.key()] = fcp_cmd;
-
-        this->cmd_names[fcp_cmd.id] = fcp_cmd.name;
-    }
-
-    for (auto& el : j["cfgs"].items()) {
-        FcpConfig fcp_config;
-        fcp_config.decompile(el.value());
-        this->cfgs[el.key()] = fcp_config;
-    }
-
-    return msgs;
 }
 
-std::string FcpDevice::get_cmd_name(int cmd_id)
+FcpMethod* FcpDevice::get_method(int service_id, int method_id)
 {
-    int count = this->cmd_names.count(cmd_id);
+    for (const auto items: this->protocols | std::views::values) {
+        auto service = items->find_service(service_id);
+        if (service == nullptr) continue;
+        auto method = service->methods[method_id];
+        return method;
+    }
 
-    if (count)
-        return this->cmd_names[cmd_id];
-    else
-        return "";
+    return nullptr;
+}
+
+std::string FcpDevice::get_method_name(int service_id, int method_id)
+{
+    for (const auto items: this->protocols | std::views::values) {
+        auto service = items->find_service(service_id);
+        if (service == nullptr) continue;
+        auto method = service->methods[method_id];
+        return method->name;
+    }
+
+    return "";
 }
 
 FcpMessage* FcpDevice::get_message(int messageIdentifier)
 {
-    for (auto msgs : this->msgs) {
-        if (msgs.second->id == messageIdentifier)
-            return msgs.second;
+    for (const auto items: this->protocols | std::views::values) {
+        auto message = items->find_message(messageIdentifier);
+        if (message == nullptr) continue;
+        return message;
     }
+
     return nullptr;
 }
 
 std::string FcpDevice::get_message_name(int messageIdentifier)
 {
-    FcpMessage* msg = get_message(messageIdentifier);
-
-    if (msg != nullptr) {
-        return msg->name;
+    for (const auto items: this->protocols | std::views::values) {
+        auto message = items->find_message(messageIdentifier);
+        if (message == nullptr) continue;
+        return message->name;
     }
 
     return "";

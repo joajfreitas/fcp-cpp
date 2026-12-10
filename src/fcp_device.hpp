@@ -2,32 +2,26 @@
 #define __FCP_DEVICE_H__
 
 #include <stdlib.h>
+#include <pybind11/pybind11.h>
+#include <pybind11/stl_bind.h>
 
-#include "fcp_command.hpp"
-#include "fcp_config.hpp"
+#include "fcp_protocol.hpp"
 #include "fcp_message.hpp"
 
-#include "json.hpp"
-
-using json = nlohmann::json;
+namespace py = pybind11;
 
 class FcpDevice {
 public:
-    int id;
     std::string name;
-    std::map<std::string, FcpMessage*> msgs;
-    std::map<std::string, FcpCommand> cmds;
-    std::map<std::string, FcpConfig> cfgs;
-    void setCmdNames(std::pair<int, std::string>);
+    std::map<std::string, FcpProtocol*> protocols;
 
-    std::map<int, FcpMessage*> decompile(json j);
+    void decompile(const py::object& data, const py::object& fcp);
 
-    std::string get_cmd_name(int cmd_id);
+    FcpMethod *get_method(int service_id, int method_id);
+    std::string get_method_name(int service_id, int method_id);
+
     FcpMessage* get_message(int messageIdentifier);
     std::string get_message_name(int messageIdentifier);
-
-private:
-    std::map<int, std::string> cmd_names;
 };
 
 #endif
