@@ -1,96 +1,101 @@
 #include "fcp_signal.hpp"
 
-void FcpSignal::set_lenght(uint16_t length)
+namespace {
+    template <typename T>
+    T get_or(const py::dict& d, const char* key, T fallback)
+    {
+        if (!d.contains(key)) return fallback;
+        py::object v = d[key];
+        return v.is_none() ? fallback : py::cast<T>(v);
+    }
+
+    template <typename T>
+    T get_or(const py::object& obj, const char* key, T fallback)
+    {
+        if (!py::hasattr(obj, key)) return fallback;
+        py::object v = obj.attr(key);
+        return v.is_none() ? fallback : v.cast<T>();
+    }
+}
+
+void FcpSignal::set_length(const uint16_t length)
 {
     this->signal.length = length;
 }
 
-void FcpSignal::set_offset(double offset)
+void FcpSignal::set_offset(const double offset)
 {
     this->signal.offset = offset;
 }
 
-void FcpSignal::set_scale(double scale)
+void FcpSignal::set_scale(const double scale)
 {
     this->signal.scale = scale;
 }
 
-void FcpSignal::set_start(uint16_t start)
+void FcpSignal::set_start(const uint16_t start)
 {
     this->signal.start = start;
 }
 
-void FcpSignal::set_type(fcp_type_t type)
+void FcpSignal::set_type(const fcp_type_t type)
 {
     this->signal.type = type;
 }
 
-void FcpSignal::set_endianess(fcp_endianess_t endianess)
+void FcpSignal::set_endianness(const fcp_endianness_t endianness)
 {
-    this->signal.endianess = endianess;
+    this->signal.endianness = endianness;
 }
 
-uint16_t FcpSignal::get_Start()
-{
+uint16_t FcpSignal::get_start() const {
     return this->signal.start;
 }
 
-fcp_endianess_t FcpSignal::get_endianess()
-{
-    return this->signal.endianess;
+fcp_endianness_t FcpSignal::get_endianness() const {
+    return this->signal.endianness;
 }
 
-uint16_t FcpSignal::get_lenght()
-{
+uint16_t FcpSignal::get_length() const{
     return this->signal.length;
 }
 
-double FcpSignal::get_offset()
-{
+double FcpSignal::get_offset() const{
     return this->signal.offset;
 }
 
-double FcpSignal::get_scale()
-{
+double FcpSignal::get_scale() const{
     return this->signal.scale;
 }
 
-fcp_type_t FcpSignal::get_type()
-{
+fcp_type_t FcpSignal::get_type() const{
     return this->signal.type;
 }
 
-void FcpSignal::decompile(json j)
+void FcpSignal::decompile(const py::object& data)
 {
-    this->signal.endianess = this->getEndianess(j["byte_order"]);
-    this->signal.length = j["length"];
-    this->signal.offset = j["offset"];
-    this->signal.scale = j["scale"];
-    this->signal.start = j["start"];
-    this->signal.type = this->getType(j["type"]);
-    this->mux = std::string(j["mux"]);
-    this->mux_count = j["mux_count"];
-    this->unit = j["unit"];
-    this->comment = j["comment"];
-    this->name = j["name"];
-    this->MinValue = j["min_value"];
-    this->MaxValue = j["max_value"];
-
-    return;
+    this->signal.endianness = getEndianness(get_or<std::string>(data, "endianness", "little"));
+    this->mux = get_or<std::string>(data, "mux_signal", "");
+    this->mux_count = get_or<unsigned>(data, "mux_count", 0u);
+    this->unit = get_or<std::string>(data, "unit", "");
+    this->comment = get_or<std::string>(data, "comment", "");
+    this->signal.length = py::cast<uint16_t>(data.attr("bitlength"));
+    this->signal.offset = get_or<double>(data, "offset", 0.0);
+    this->signal.scale = get_or<double>(data, "scale", 1.0);
+    this->signal.start = py::cast<uint16_t>(data.attr("bitstart"));
+    this->signal.type = this->getType(py::cast<std::string>(data.attr("type").attr("type")));
+    this->name = py::cast<std::string>(data.attr("name"));
 }
 
-double FcpSignal::decode_signal(CanData msg)
-{
+double FcpSignal::decode_signal(const CanData& msg) const {
     return fcp_decode_signal_double(msg, this->signal);
 }
 
-uint64_t FcpSignal::encode_signal(double signal)
-{
-    return fcp_encode_signal_double(signal, this->signal);
+uint64_t FcpSignal::encode_signal(const double sig) const {
+    return fcp_encode_signal_double(sig, this->signal);
 }
 
-fcp_type_t FcpSignal::getType(std::string type)
-{
+fcp_type_t FcpSignal::getType(const std::string& type) const{
     for (auto const& [key, val] : StringFcpTypeMap) {
         if (val == type) {
             return key;
@@ -99,9 +104,8 @@ fcp_type_t FcpSignal::getType(std::string type)
     return FCP_UNSIGNED;
 }
 
-fcp_endianess_t FcpSignal::getEndianess(std::string byte_order)
-{
-    for (auto const& [key, val] : StringFcpEndianessMap) {
+fcp_endianness_t FcpSignal::getEndianness(const std::string& byte_order) const {
+    for (auto const& [key, val] : StringFcpEndiannessMap) {
         if (val == byte_order) {
             return key;
         }

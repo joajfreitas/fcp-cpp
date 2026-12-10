@@ -1,46 +1,41 @@
 #ifndef __FCP_SIGNAL_H__
 #define __FCP_SIGNAL_H__
 
-#include <iostream>
+#include <map>
 #include <stdint.h>
 #include <stdlib.h>
+#include <string>
+#include <pybind11/pybind11.h>
+
+namespace py = pybind11;
 
 #include "candata.h"
 
 #include "signal_parser.hpp"
 
-#include "json.hpp"
-
-using json = nlohmann::json;
-
 class FcpSignal {
 public:
-    void decompile(json j);
-    double decode_signal(CanData msg);
-    uint64_t encode_signal(double signal);
-    fcp_type_t getType(std::string type);
-    fcp_endianess_t getEndianess(std::string type);
-    fcp_signal_t get_signal() { return this->signal; };
+    void decompile(const py::object& data);
+    double decode_signal(const CanData& msg) const;
+    uint64_t encode_signal(double sig) const;
+    fcp_type_t getType(const std::string& type) const;
+    fcp_endianness_t getEndianness(const std::string& byte_order) const;
+    fcp_signal_t get_signal() const { return this->signal; };
 
-    std::string getTypeReadInt(fcp_type_t type);
-    std::string getEndianessReadInt(fcp_endianess_t endianess);
+    uint16_t get_start() const;
+    uint16_t get_length() const;
+    double get_scale() const;
+    double get_offset() const;
+    fcp_type_t get_type() const;
+    fcp_endianness_t get_endianness() const;
 
-    uint16_t get_Start();
-    uint16_t get_lenght();
-    double get_scale();
-    double get_offset();
-    fcp_type_t get_type();
-    fcp_endianess_t get_endianess();
-
-    void set_lenght(uint16_t length);
+    void set_length(uint16_t length);
     void set_start(uint16_t start);
     void set_scale(double scale);
     void set_offset(double offset);
     void set_type(fcp_type_t type);
-    void set_endianess(fcp_endianess_t endianess);
+    void set_endianness(fcp_endianness_t endianness);
 
-    int MinValue;
-    int MaxValue;
     std::string mux;
     unsigned mux_count;
     std::string unit;
@@ -51,12 +46,13 @@ public:
         { FCP_SIGNED, "signed" },
         { FCP_UNSIGNED, "unsigned" },
         { FCP_FLOAT, "float" },
-        { FCP_DOUBLE, "double" }
+        { FCP_DOUBLE, "double" },
+        { FCP_ENUM, "Enum" },
     };
 
-    std::map<fcp_endianess_t, std::string> StringFcpEndianessMap = {
-        { FCP_BIG, "big_endian" },
-        { FCP_LITTLE, "little_endian" }
+    std::map<fcp_endianness_t, std::string> StringFcpEndiannessMap = {
+        { FCP_BIG, "big" },
+        { FCP_LITTLE, "little" }
     };
 
 private:
