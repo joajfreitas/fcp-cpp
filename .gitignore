@@ -1,3 +1,4 @@
 **.o
 fcp-cpp.so
 test_exec
+build/
