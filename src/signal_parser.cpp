@@ -186,33 +186,65 @@ uint64_t decode_endian_conv(uint64_t word, fcp_signal_t signal)
 
 fcp_type_generic(decode_signal)
 
-/** @fn int64_t encode_round(double value)
- *  @brief Round a scaled value to the nearest integer, halfway cases away from zero.
+/** @fn uint64_t encode_saturate_unsigned(double value, unsigned length)
+ *  @brief Round a scaled value to the nearest integer, halfway cases away from zero, and saturate it
+ *  to the range of an unsigned signal, [0, 2^length - 1]. NaN is encoded as 0.
  *  @param value The value, already scaled and offset.
+ *  @param length Size of the signal
  */
-int64_t encode_round(double value);
-int64_t encode_round(double value)
+uint64_t encode_saturate_unsigned(double value, unsigned length);
+uint64_t encode_saturate_unsigned(double value, unsigned length)
 {
-    return (int64_t)llround(value);
+    // Rounded as a double, so the cast below is in range up to 2^64 rather than up to 2^63
+    double raw = round(value);
+    if (!(raw > 0)) { // negative or NaN
+        return 0;
+    }
+    if (raw >= ldexp(1.0, length)) {
+        return bitmask(length);
+    }
+    return (uint64_t)raw;
+}
+
+/** @fn int64_t encode_saturate_signed(double value, unsigned length)
+ *  @brief Round a scaled value to the nearest integer, halfway cases away from zero, and saturate it
+ *  to the range of a signed signal, [-2^(length - 1), 2^(length - 1) - 1]. NaN is encoded as 0.
+ *  @param value The value, already scaled and offset.
+ *  @param length Size of the signal
+ */
+int64_t encode_saturate_signed(double value, unsigned length);
+int64_t encode_saturate_signed(double value, unsigned length)
+{
+    double raw = round(value);
+    double limit = ldexp(1.0, length - 1);
+    if (isnan(raw)) {
+        return 0;
+    }
+    if (raw < -limit) {
+        return (int64_t)-limit;
+    }
+    if (raw >= limit) {
+        return (int64_t)bitmask(length - 1);
+    }
+    return (int64_t)raw;
 }
 
 // Integer signals are scaled as a double and only then rounded, so the fraction of the value is not lost.
-// A negative value of an unsigned signal is encoded as 0
+// A value beyond the range of the signal is saturated to it, instead of wrapping around
 #define encode_signal(_type)                                                            \
     uint64_t fcp_encode_signal_##_type(_type value, fcp_signal_t signal)                \
     {                                                                                   \
         signal.scale = 1 / signal.scale;                                                \
         signal.offset = -signal.offset * signal.scale;                                  \
         uint64_t word = 0;                                                              \
-        int64_t raw = 0;                                                                \
         double d32 = 0, d64 = 0;                                                        \
         switch (signal.type) {                                                          \
         case FCP_UNSIGNED:                                                              \
-            raw = encode_round(apply_linear_double((double)value, signal));             \
-            return encode_endian_conv((uint64_t)(raw < 0 ? 0 : raw), signal);           \
+            return encode_endian_conv(encode_saturate_unsigned(                         \
+                apply_linear_double((double)value, signal), signal.length), signal);    \
         case FCP_SIGNED:                                                                \
-            raw = encode_round(apply_linear_double((double)value, signal));             \
-            return encode_endian_conv((uint64_t)raw, signal);                           \
+            return encode_endian_conv((uint64_t)encode_saturate_signed(                 \
+                apply_linear_double((double)value, signal), signal.length), signal);    \
         case FCP_FLOAT:                                                                 \
             d32 = apply_linear_double(value, signal);                                   \
             memcpy(&word, &d32, sizeof(uint32_t));                                      \

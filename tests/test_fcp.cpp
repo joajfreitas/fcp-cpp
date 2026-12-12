@@ -5,6 +5,7 @@
 #include "fcp_device.hpp"
 #include "fcp_message.hpp"
 
+#include <cmath>
 #include <optional>
 #include <string>
 
@@ -423,10 +424,13 @@ TEST(FcpEncodeCfgSet, GivenNoReqSetInCommon_WhenEncodingCfgSet_ReturnsNoMessage)
  *   fl: bits  0-15 | fr: bits 16-31 | rl: bits 32-47 | rr: bits 48-63
  * pedals: two unsigned 16 bit signals, scale 0.01 (%):
  *   throttle: bits 0-15 | brake: bits 16-31
+ * counter: one unsigned 64 bit signal, scale 1:
+ *   count: bits 0-63
  */
 static constexpr uint16_t CAR_ID = 13;
 static constexpr uint16_t TORQUES_ID = 4;
 static constexpr uint16_t PEDALS_ID = 3;
+static constexpr uint16_t COUNTER_ID = 5;
 
 static json make_scaled_signal(std::string name, int start, int length,
     double scale, std::string type)
@@ -437,7 +441,7 @@ static json make_scaled_signal(std::string name, int start, int length,
     return signal;
 }
 
-/* Builds a valid FCP config whose "car" device sends the torques and pedals messages. */
+/* Builds a valid FCP config whose "car" device sends the torques, pedals and counter messages. */
 static json make_config_with_msgs()
 {
     json config = make_config(SEND_CMD_ID);
@@ -453,6 +457,11 @@ static json make_config_with_msgs()
         { "dlc", 4 },
         { "frequency", 0 },
         { "signals", json { { "throttle", make_scaled_signal("throttle", 0, 16, 0.01, "unsigned") }, { "brake", make_scaled_signal("brake", 16, 16, 0.01, "unsigned") } } } };
+    car["msgs"]["counter"] = json { { "name", "counter" },
+        { "id", COUNTER_ID },
+        { "dlc", 8 },
+        { "frequency", 0 },
+        { "signals", json { { "count", make_scaled_signal("count", 0, 64, 1.0, "unsigned") } } } };
     config["devices"]["car"] = car;
 
     return config;
@@ -550,6 +559,85 @@ TEST(FcpEncodeMsg, GivenNegativeUnsignedSignal_WhenEncodingMsg_EncodesZero)
     ASSERT_TRUE(msg.has_value());
     EXPECT_EQ(msg->get_data(0), (uint16_t)0);
     EXPECT_EQ(msg->get_data(1), (uint16_t)3000);
+}
+
+TEST(FcpEncodeMsg, GivenUnsignedSignalAboveItsRange_WhenEncodingMsg_SaturatesToItsMaximum)
+{
+    Fcp fcp;
+    fcp.decompile(make_config_with_msgs());
+
+    std::optional<CanData> msg = fcp.encode_msg("car", "pedals",
+        { { "throttle", 700.0 }, { "brake", 30.0 } });
+
+    ASSERT_TRUE(msg.has_value());
+    EXPECT_EQ(msg->get_data(0), (uint16_t)65535);
+    EXPECT_EQ(msg->get_data(1), (uint16_t)3000);
+}
+
+TEST(FcpEncodeMsg, GivenSignedSignalsBeyondTheirRange_WhenEncodingMsg_SaturatesWithTheirSign)
+{
+    Fcp fcp;
+    fcp.decompile(make_config_with_msgs());
+
+    std::optional<CanData> msg = fcp.encode_msg("car", "torques",
+        { { "torque_fl", 32.768 }, { "torque_fr", 2.345 }, { "torque_rl", -40.0 }, { "torque_rr", 0.25 } });
+
+    ASSERT_TRUE(msg.has_value());
+    EXPECT_EQ(msg->get_data(0), (uint16_t)32767);
+    EXPECT_EQ(msg->get_data(1), (uint16_t)2345);
+    EXPECT_EQ(msg->get_data(2), (uint16_t)-32768);
+    EXPECT_EQ(msg->get_data(3), (uint16_t)250);
+}
+
+TEST(FcpEncodeMsg, GivenNaNSignals_WhenEncodingMsg_EncodesZero)
+{
+    Fcp fcp;
+    fcp.decompile(make_config_with_msgs());
+
+    std::optional<CanData> torques = fcp.encode_msg("car", "torques",
+        { { "torque_fl", NAN }, { "torque_fr", 2.345 }, { "torque_rl", 10.0 }, { "torque_rr", 0.25 } });
+    std::optional<CanData> pedals = fcp.encode_msg("car", "pedals",
+        { { "throttle", NAN }, { "brake", 30.0 } });
+
+    ASSERT_TRUE(torques.has_value());
+    EXPECT_EQ(torques->get_data(0), (uint16_t)0);
+    EXPECT_EQ(torques->get_data(1), (uint16_t)2345);
+    ASSERT_TRUE(pedals.has_value());
+    EXPECT_EQ(pedals->get_data(0), (uint16_t)0);
+    EXPECT_EQ(pedals->get_data(1), (uint16_t)3000);
+}
+
+TEST(FcpEncodeMsg, GivenUnsigned64BitValueAbove2To63_WhenDecodingEncodedMsg_ValueRoundTrips)
+{
+    Fcp fcp;
+    fcp.decompile(make_config_with_msgs());
+
+    /* Exact as a double, and beyond the range of int64_t */
+    double count = std::ldexp(1.0, 63) + 4096;
+    std::optional<CanData> msg = fcp.encode_msg("car", "counter", { { "count", count } });
+    ASSERT_TRUE(msg.has_value());
+
+    EXPECT_EQ(msg->get_data(0), (uint16_t)0x1000);
+    EXPECT_EQ(msg->get_data(1), (uint16_t)0);
+    EXPECT_EQ(msg->get_data(2), (uint16_t)0);
+    EXPECT_EQ(msg->get_data(3), (uint16_t)0x8000);
+
+    DecodedMsg decoded = fcp.decode_msg(*msg);
+    EXPECT_EQ(decoded.first, std::string("counter"));
+    EXPECT_EQ(decoded.second["count"], count);
+}
+
+TEST(FcpEncodeMsg, GivenUnsigned64BitValueOf2To64_WhenEncodingMsg_SaturatesToItsMaximum)
+{
+    Fcp fcp;
+    fcp.decompile(make_config_with_msgs());
+
+    std::optional<CanData> msg = fcp.encode_msg("car", "counter", { { "count", std::ldexp(1.0, 64) } });
+
+    ASSERT_TRUE(msg.has_value());
+    for (uint8_t i = 0; i < 4; i++) {
+        EXPECT_EQ(msg->get_data(i), (uint16_t)0xFFFF);
+    }
 }
 
 TEST(FcpEncodeMsg, GivenUnknownDeviceOrMsg_WhenEncodingMsg_ReturnsNoMessage)
