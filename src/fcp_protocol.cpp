@@ -109,3 +109,7 @@ FcpService* FcpProtocol::find_service(int id) {
     auto it = services_by_id.find(id);
     return it == services_by_id.end() ? nullptr : it->second;
 }
+
+std::map<int, FcpMessage*> FcpProtocol::get_msgs() {
+    return this->msgs_by_id;
+}

@@ -11,6 +11,7 @@ void FcpService::decompile(const py::object &data, const py::object &fcp, const 
         auto method_id = py::cast<int>(method.attr("id"));
 
         fcp_method->decompile(method, fcp, encoder);
-        this->methods[method_id] = fcp_method;
+        this->methods[fcp_method->name] = fcp_method;
+        this->methods_by_id[method_id] = fcp_method;
     }
 }

@@ -1,5 +1,6 @@
 #include "signal_parser.hpp"
 
+#include <cmath>
 #include <csignal>
 
 #include "candata.h"
@@ -105,6 +106,7 @@ fcp_type_generic(apply_linear)
 int64_t bitfield_sign_conv(uint64_t bitfield, fcp_signal_t signal);
 int64_t bitfield_sign_conv(uint64_t bitfield, fcp_signal_t signal)
 {
+    if (signal.length >= 64) return (int64_t)bitfield;
     if (get_bit(bitfield, (signal.length - 1))) {
         return (int64_t)((0xFFFFFFFFFFFFFFFFUL << signal.length) | (bitfield));
     } else {
@@ -121,6 +123,7 @@ int64_t bitfield_sign_conv(uint64_t bitfield, fcp_signal_t signal)
 uint64_t encode_endian_conv(uint64_t word, fcp_signal_t signal);
 uint64_t encode_endian_conv(uint64_t word, fcp_signal_t signal)
 {
+    word &= bitmask(signal.length);
     if (signal.endianness != FCP_BIG) {
         return set_bitfield_little_endian(word, signal);
     } else {
@@ -153,6 +156,7 @@ uint64_t decode_endian_conv(uint64_t word, fcp_signal_t signal)
         case FCP_UNSIGNED:                                            \
             return (_type)apply_linear_##_type(                       \
                 decode_endian_conv(word, signal), signal);            \
+        case FCP_ENUM:                                                \
         case FCP_SIGNED:                                              \
             return (_type)apply_linear_##_type(                       \
                 bitfield_sign_conv(                                   \
@@ -187,17 +191,20 @@ fcp_type_generic(decode_signal)
         double d64 = 0;                                                                 \
         switch (signal.type) {                                                          \
         case FCP_UNSIGNED:                                                              \
+            /* scale in double first, then round: no truncation before scaling */      \
             return encode_endian_conv(                                                  \
-                apply_linear_uint64_t((uint64_t)value, signal), signal);                \
+                (uint64_t)llround(apply_linear_double((double)value, signal)), signal); \
+        case FCP_ENUM:                                                                  \
         case FCP_SIGNED:                                                                \
             return encode_endian_conv(                                                  \
-                (uint64_t)apply_linear_int64_t((int64_t)value, signal),signal);         \
+                (uint64_t)(int64_t)llround(apply_linear_double((double)value, signal)),\
+                signal);                                                                \
         case FCP_FLOAT:                                                                 \
-            d32 = apply_linear_float(value, signal);                                    \
+            d32 = apply_linear_float((float)value, signal);                             \
             memcpy(&word, &d32, sizeof(uint32_t));                                      \
             return encode_endian_conv(word, signal);                                    \
         case FCP_DOUBLE:                                                                \
-            d64 = apply_linear_double(value, signal);                                   \
+            d64 = apply_linear_double((double)value, signal);                           \
             memcpy(&word, &d64, sizeof(uint64_t));                                      \
             return encode_endian_conv(word, signal);                                    \
         default:                                                                        \

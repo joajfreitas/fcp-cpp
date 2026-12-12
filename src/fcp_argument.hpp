@@ -15,6 +15,9 @@ public:
     std::map<std::string, FcpSignal*> signals_list;
 
     void decompile(const py::object &data, const py::object &encoder);
+
+    std::map<std::string, double> decode_cmd(const CanData& msg);
+    CanData encode_cmd(const std::map<std::string, double>& data, uint32_t sid, bool extended);
 private:
     void set_command_ids();
     FcpSignal* set_service_id();

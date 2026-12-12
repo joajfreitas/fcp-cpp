@@ -37,6 +37,8 @@ public:
     FcpMessage* find_message(int id);
     FcpService* find_service(const std::string& n);
     FcpService* find_service(int id);
+
+    std::map<int, FcpMessage *> get_msgs();
 };
  
 #endif

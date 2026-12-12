@@ -1,16 +1,24 @@
-//
-// Created by tigas on 12/12/26.
-//
+#ifndef __FCP_ENUM__
+#define __FCP_ENUM__
 
-#ifndef FCP_CPP_FCP_ENUM_HPP
-#define FCP_CPP_FCP_ENUM_HPP
+#include <map>
 
+#include "pybind11/pybind11.h"
 
+namespace py = pybind11;
 
-class fcp_enum {
+class FcpEnum {
+public:
+    std::string name;
 
+    void decompile(const py::object& fcp);
+
+    std::string get_string(int value);
+    int get_value(const std::string& name);
+private:
+    std::map<int, std::string> enum_strings;
+    std::map<std::string, int> enum_values;
 };
 
 
-
-#endif //FCP_CPP_FCP_ENUM_HPP
+#endif //__FCP_ENUM__

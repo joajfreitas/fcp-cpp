@@ -2,6 +2,12 @@
 
 void FcpArgument::decompile(const py::object& data, const py::object& encoder)
 {
+    if (!data || data.is_none()) {
+        set_command_ids();
+        this->dlc = 2;
+        return;
+    }
+
     this->name = py::cast<std::string>(data.attr("name"));
 
     set_command_ids();
@@ -18,6 +24,34 @@ void FcpArgument::decompile(const py::object& data, const py::object& encoder)
         auto name = fcp_signal->name;
         this->signals_list[name] = fcp_signal;
     }
+}
+
+std::map<std::string, double> FcpArgument::decode_cmd(const CanData& msg)
+{
+    std::map<std::string, double> signals_list;
+
+    for (auto& el : this->signals_list) {
+        auto signal = el.second;
+        auto name = el.first;
+        signals_list[name] = signal->decode_signal(msg);
+    }
+
+    return signals_list;
+}
+
+CanData FcpArgument::encode_cmd(const std::map<std::string, double>& data, uint32_t sid, bool extended)
+{
+    uint64_t word = 0;
+
+    for (auto& el : this->signals_list) {
+        auto it = data.find(el.first);
+        if (it == data.end())
+            continue;   // or return an error / use a default value
+
+        word |= el.second->encode_signal(it->second);
+    }
+
+    return CanData(sid, this->dlc, word, extended);
 }
 
 void FcpArgument::set_command_ids() {

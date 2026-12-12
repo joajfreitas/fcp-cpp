@@ -40,15 +40,20 @@ void FcpMethod::decompile(const py::object& data, const py::object& fcp, const p
     this->name_input = get_input(data);
     this->name_output = py::cast<std::string>(data.attr("output"));
 
-    this->input = std::nullopt;
-    if (this->name_input != std::nullopt) {
-        FcpArgument arg_input = {};
+    FcpArgument arg_input = {};
+    auto target = py::object();
+
+    if (this->name_input.has_value()) {
         py::object struct_ = fcp.attr("get_struct")(this->name_input.value());
         py::object enum_ = fcp.attr("get_enum")(this->name_input.value());
         auto impl = get_impl(struct_, enum_, fcp);
-        arg_input.decompile(impl.value(), encoder);
-        this->input = arg_input;
+        if (impl.has_value()) {
+            target = impl.value();
+        }
     }
+
+    arg_input.decompile(target, encoder);
+    this->input = arg_input;
 
     py::object struct_ = fcp.attr("get_struct")(this->name_output);
     py::object enum_ = fcp.attr("get_enum")(this->name_output);

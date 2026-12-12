@@ -69,14 +69,14 @@ void FcpMessage::decompile(const py::object& data, const py::object& encoder)
     for (auto& el : signals) {
         auto signal = py::reinterpret_borrow<py::object>(el);
 
-        FcpSignal fcp_signal;
-        fcp_signal.decompile(signal);
-        if (fcp_signal.mux_count > 1) {
+        auto* fcp_signal = new FcpSignal;
+        fcp_signal->decompile(signal);
+        if (fcp_signal->mux_count > 1) {
             this->muxed = true;
-            this->mux = fcp_signal.mux;
+            this->mux = fcp_signal->mux;
         }
 
-        auto name = fcp_signal.name;
+        auto name = fcp_signal->name;
         this->signals_list[name] = fcp_signal;
     }
 }
@@ -90,11 +90,11 @@ FcpMessage::decode_msg(CanData msg)
         for (auto& el : this->signals_list) {
             auto signal = el.second;
             auto name = el.first;
-            signals_list[name] = signal.decode_signal(msg);
+            signals_list[name] = signal->decode_signal(msg);
         }
     } else {
         auto mux_signal = this->signals_list[this->mux];
-        signals_list[this->mux] = mux_signal.decode_signal(msg);
+        signals_list[this->mux] = mux_signal->decode_signal(msg);
         unsigned mux_index = signals_list[this->mux];
 
         for (auto& el : this->signals_list) {
@@ -104,10 +104,10 @@ FcpMessage::decode_msg(CanData msg)
 
             auto signal = el.second;
             auto name = el.first;
-            if (signal.mux_count == 1) {
-                signals_list[name] = signal.decode_signal(msg);
+            if (signal->mux_count == 1) {
+                signals_list[name] = signal->decode_signal(msg);
             } else {
-                signals_list[name + std::to_string(mux_index)] = signal.decode_signal(msg);
+                signals_list[name + std::to_string(mux_index)] = signal->decode_signal(msg);
             }
         }
     }
@@ -115,49 +115,13 @@ FcpMessage::decode_msg(CanData msg)
     return std::make_pair(this->name, signals_list);
 }
 
-CanData FcpMessage::encode_msg(std::map<std::string, double> decoded_msg)
+CanData FcpMessage::encode_msg(const std::map<std::string, double>& decoded_msg)
 {
     uint64_t word = 0;
 
     for (auto& el : this->signals_list)
-        word |= el.second.encode_signal(decoded_msg[el.first]);
+        word |= el.second->encode_signal(decoded_msg.find(el.first)->second);
 
-    std::array<uint8_t, 8> data = {
-        static_cast<uint8_t>((word >> 0) & 0xFF),
-        static_cast<uint8_t>((word >> 8) & 0xFF),
-        static_cast<uint8_t>((word >> 16) & 0xFF),
-        static_cast<uint8_t>((word >> 24) & 0xFF),
-        static_cast<uint8_t>((word >> 32) & 0xFF),
-        static_cast<uint8_t>((word >> 40) & 0xFF),
-        static_cast<uint8_t>((word >> 48) & 0xFF),
-        static_cast<uint8_t>((word >> 56) & 0xFF)
-    };
-
-    return CanData(this->id, this->dlc, data, this->extended_frame);
+    return CanData(this->id, this->dlc, word, this->extended_frame);
 }
 
-CanData FcpMessage::encode_cmd(std::map<std::string, double> decoded_msg, uint32_t msg_id)
-{
-    uint64_t word = 0;
-    // Encode data based on command message
-    for (auto& el : this->signals_list)
-        word |= el.second.encode_signal(decoded_msg[el.first]);
-
-    std::array<uint8_t, 8> data = {
-        static_cast<uint8_t>((word >> 0) & 0xFF),
-        static_cast<uint8_t>((word >> 8) & 0xFF),
-        static_cast<uint8_t>((word >> 16) & 0xFF),
-        static_cast<uint8_t>((word >> 24) & 0xFF),
-        static_cast<uint8_t>((word >> 32) & 0xFF),
-        static_cast<uint8_t>((word >> 40) & 0xFF),
-        static_cast<uint8_t>((word >> 48) & 0xFF),
-        static_cast<uint8_t>((word >> 56) & 0xFF)
-    };
-
-    return CanData(msg_id, this->dlc, data);
-}
-
-void FcpMessage::add_signal(FcpSignal new_signal)
-{
-    this->signals_list[new_signal.name] = new_signal;
-}

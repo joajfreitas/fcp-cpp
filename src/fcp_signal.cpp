@@ -2,14 +2,6 @@
 
 namespace {
     template <typename T>
-    T get_or(const py::dict& d, const char* key, T fallback)
-    {
-        if (!d.contains(key)) return fallback;
-        py::object v = d[key];
-        return v.is_none() ? fallback : py::cast<T>(v);
-    }
-
-    template <typename T>
     T get_or(const py::object& obj, const char* key, T fallback)
     {
         if (!py::hasattr(obj, key)) return fallback;

@@ -19,8 +19,23 @@ public:
         assert(extended_frame || this->sid <= 0x7FF);
     }
 
+    CanData(uint32_t sid, uint8_t dlc, uint64_t word, bool extended_frame)
+    : sid(sid & 0x1FFFFFFF)
+    , extended_frame(extended_frame)
+    , dlc(dlc)
+    , data(set_data(word))
+    {
+        assert(dlc <= 8);
+        assert(extended_frame || this->sid <= 0x7FF);
+    }
+
     CanData(uint32_t sid, uint8_t dlc, std::array<uint8_t, 8> data)
         : CanData(sid, dlc, data, is_extended_frame(sid))
+    {
+    }
+
+    CanData(uint32_t sid, uint8_t dlc, uint64_t word)
+        : CanData(sid, dlc, word, is_extended_frame(sid))
     {
     }
 
@@ -82,6 +97,21 @@ private:
     bool extended_frame = false;
     uint8_t dlc = 8;
     std::array<uint8_t, 8> data = { 0, 0, 0, 0, 0, 0, 0, 0 };
+
+    static std::array<uint8_t, 8> set_data(const uint64_t word) {
+        std::array<uint8_t, 8> data = {
+            static_cast<uint8_t>((word >> 0) & 0xFF),
+            static_cast<uint8_t>((word >> 8) & 0xFF),
+            static_cast<uint8_t>((word >> 16) & 0xFF),
+            static_cast<uint8_t>((word >> 24) & 0xFF),
+            static_cast<uint8_t>((word >> 32) & 0xFF),
+            static_cast<uint8_t>((word >> 40) & 0xFF),
+            static_cast<uint8_t>((word >> 48) & 0xFF),
+            static_cast<uint8_t>((word >> 56) & 0xFF)
+        };
+
+        return data;
+    }
 
     static constexpr bool is_extended_frame(uint32_t sid)
     {

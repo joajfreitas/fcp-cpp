@@ -17,16 +17,12 @@ public:
     bool extended_frame = false;
     std::string mux;
     std::string name;
-    std::map<std::string, FcpSignal> signals_list; // std::string -> nome do sinal
-    // signal_list["DU_value"]
+    std::map<std::string, FcpSignal*> signals_list;
 
     void decompile(const py::object &data, const py::object &encoder);
+
     std::pair<std::string, std::map<std::string, double>> decode_msg(CanData msg);
-
-    CanData encode_msg(std::map<std::string, double> decoded_msg);
-    CanData encode_cmd(std::map<std::string, double> decoded_msg, uint32_t msg_id);
-
-    void add_signal(FcpSignal new_signal);
+    CanData encode_msg(const std::map<std::string, double>& decoded_msg);
 };
 
 #endif

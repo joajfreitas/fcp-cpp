@@ -4,176 +4,168 @@
 #include <optional>
 #include <stdint.h>
 #include <stdlib.h>
+#include <stdexcept>
+#include <ranges>
+#include <string>
 #include <type_traits>
 
 #include "fcp.hpp"
+
+#include <csignal>
+
 #include "fcp_device.hpp"
 #include "fcp_message.hpp"
+#include "fcp_argument.hpp"
+#include "fcp_enum.hpp"
+#include <pybind11/embed.h>
+#include <pybind11/stl.h>
+#include <Python.h>
 
-#include "json.hpp"
+namespace py = pybind11;
 
-using json = nlohmann::json;
+static std::unique_ptr<py::scoped_interpreter> global_vm;
 
-void Fcp::decompile_file(std::string filename)
-{
-    char buffer[FILE_MAX_SIZE] = { 0 };
-    std::ifstream file;
-    file.open(filename);
-
-    file.read(buffer, FILE_MAX_SIZE);
-    if (buffer[0] == 0) {
-        throw badJsonFile();
-    }
-    file.close();
-
-    auto j = json::parse(buffer);
-    this->decompile(j);
-
-    return;
+static void ensure_interpreter() {
+    if (global_vm) return;           // we already own it
+    if (Py_IsInitialized()) return;  // someone else owns it, just use it
+    global_vm = std::make_unique<py::scoped_interpreter>();
 }
 
-void Fcp::decompile(json j)
+void Fcp::decompile(const std::string &filename)
 {
-    std::map<int, FcpMessage*> _msgs;
-    for (auto& el : j["devices"].items()) {
-        FcpDevice fcp_dev;
-        _msgs = fcp_dev.decompile(el.value());
+    ensure_interpreter();
 
-        this->msgs.insert(_msgs.begin(), _msgs.end());
+    this->msgs = {};
 
-        this->devices[el.key()] = fcp_dev;
-        this->dev_names[fcp_dev.id] = fcp_dev.name;
+    try {
+        py::module_ parser = py::module_::import("fcp.parser");
+        py::module_ logger = py::module_::import("fcp.error");
+        py::object fcp_logger = logger.attr("Logger")(py::dict());
+        py::object fcp_ast = parser.attr("get_fcp")(filename, fcp_logger);
+        py::object fcp = fcp_ast.attr("unwrap")();
+
+        py::module encoding = py::module_::import("fcp.encoding");
+        py::object pec = encoding.attr("PackedEncoderContext")(py::bool_(true), py::bool_(true));
+        py::object encoder = encoding.attr("make_encoder")("packed", fcp, pec);
+
+        py::list devices = fcp.attr("get")("device").attr("unwrap")();
+        for (const auto& el : devices) {
+            auto* fcp_device = new FcpDevice;
+            auto device = py::reinterpret_borrow<py::object>(el);
+            fcp_device->decompile(device, fcp, encoder);
+            this->devices[fcp_device->name] = fcp_device;
+            auto msgs_ = fcp_device->get_msgs();
+            this->msgs.insert(msgs_.begin(), msgs_.end());
+        }
+
+        py::list enums = fcp.attr("enums");
+        for (const auto& el : enums) {
+            auto* fcp_enum = new FcpEnum;
+            auto enum_ = py::reinterpret_borrow<py::object>(el);
+            fcp_enum->decompile(enum_);
+            this->enums[fcp_enum->name] = fcp_enum;
+        }
+
+    } catch (const py::error_already_set& e) {
+        std::cerr << e.what() << std::endl;
+        return;
     }
-
-    _msgs = this->common.decompile(j["common"]);
-    this->common_msgs.insert(_msgs.begin(), _msgs.end());
-    this->dev_names[0] = "common";
-
-    for (auto& el : j["logs"].items()) {
-        FcpLog fcp_log;
-        fcp_log.decompile(el.value());
-
-        this->logs[el.key()] = fcp_log;
-    }
-
-    return;
 }
 
-DecodedMsg Fcp::decode_msg(CanData msg)
-{
+DecodedMsg Fcp::decode_msg(CanData msg) {
     uint32_t sid = msg.get_sid();
 
-    if (this->msgs.count(sid)) {
-        return this->msgs.at(sid)->decode_msg(msg);
-    } else if (this->common_msgs.count(sid)) {
-        return this->common_msgs.at(sid)->decode_msg(msg);
-    } else {
-        throw std::exception();
-    }
+    auto it = this->msgs.find(sid);
+    if (it == this->msgs.end())
+        throw std::runtime_error("No message for sid " + std::to_string(sid));
+
+    return it->second->decode_msg(msg);
 }
+DecodedMsg Fcp::decode_cmd(CanData msg) {
+    uint32_t sid = msg.get_sid();
 
-std::optional<CanData> Fcp::encode_msg(std::string dev_name, std::string msg_name,
-    SignalMap signals)
-{
-    if (dev_name == "common") {
-        for (auto const& [key, val] : this->common_msgs) {
-            if (val->name == msg_name) {
-                return common_msgs[key]->encode_msg(signals, 0);
-            }
-        }
-    } else {
-        if (devices.count(dev_name) == 0 || devices[dev_name].msgs.count(msg_name) == 0) {
-            return std::nullopt;
-        }
+    FcpProtocol* protocol = nullptr;
+    fcp_direction direction = FCP_RESPONSE;
+    for (auto& device : this->devices | std::views::values) {
+        if (!device->has_rpc_id(sid)) continue;
+        protocol = device->get_protocol_rpc(sid);
 
-        return this->devices[dev_name].msgs[msg_name]->encode_msg(
-            signals, this->devices[dev_name].id);
+        direction = (protocol->rpc.value().request_id == sid) ? FCP_REQUEST : FCP_RESPONSE;
+        break;
     }
 
-    return std::nullopt;
+    if (!protocol)
+        throw std::runtime_error("No RPC device for sid " + std::to_string(sid));
+
+
+    auto service_id = msg.get_data(0);
+    auto method_id = msg.get_data(1);
+
+    auto* method = protocol->services_by_id.at(service_id)->methods_by_id.at(method_id);
+    auto& arg = (direction == FCP_REQUEST) ? method->input : method->output;
+
+    return std::make_pair(method->name, arg.decode_cmd(msg));
 }
 
-std::optional<CanData> Fcp::encode_cmd(std::string dev_name, std::string cmd_name,
-    std::string dst_name, uint16_t arg1, uint16_t arg2,
-    uint16_t arg3)
+std::optional<CanData> Fcp::encode_msg(const std::string& dev_name, const std::string& msg_name,
+    const SignalMap& signals, bool is_extended)
 {
-    if (this->devices.count(dev_name) == 0 || this->devices.count(dst_name) == 0 || this->devices[dst_name].cmds.count(cmd_name) == 0 || this->common.msgs.count("send_cmd") == 0) {
-        return std::nullopt;
-    }
+    auto dev_it = this->devices.find(dev_name);
+    if (dev_it == this->devices.end()) return std::nullopt;
 
-    uint16_t _dst_id = this->devices[dst_name].id;
-    uint16_t _cmd_id = this->devices[dst_name].cmds[cmd_name].id;
-    uint16_t dev_id = this->devices[dev_name].id;
+    auto& protocols = dev_it->second->protocols;
+    auto proto_it = protocols.find(is_extended ? "can2b" : "can");
+    if (proto_it == protocols.end()) return std::nullopt;
 
-    std::map<std::string, double> signal_map = { { "id", _cmd_id },
-        { "dst", _dst_id },
-        { "arg1", arg1 },
-        { "arg2", arg2 },
-        { "arg3", arg3 } };
+    auto* msg = proto_it->second->find_message(msg_name);   // already exists, returns nullptr if missing
+    if (msg == nullptr) return std::nullopt;
 
-    return common.msgs["send_cmd"]->encode_cmd(signal_map, dev_id, common.msgs["send_cmd"]->id);
+    return msg->encode_msg(signals);
 }
 
-std::optional<CanData> Fcp::encode_cfg_get(std::string dev_name, std::string cfg_name,
-    std::string dst_name)
+std::optional<CanData> Fcp::encode_cmd(std::string dev_name, std::string service_name,
+    std::string method_name, fcp_direction direction, SignalMap data, bool is_extended)
 {
-    if (this->devices.count(dev_name) == 0 || this->devices.count(dst_name) == 0 || this->devices[dst_name].cfgs.count(cfg_name) == 0 || this->common.msgs.count("req_get") == 0) {
-        return std::nullopt;
-    }
+    if (!this->devices.contains(dev_name)) return std::nullopt;
+    auto* device = this->devices.find(dev_name)->second;
 
-    uint16_t _dst_id = this->devices[dst_name].id;
-    uint16_t _cfg_id = this->devices[dst_name].cfgs[cfg_name].id;
-    uint16_t dev_id = this->devices[dev_name].id;
+    auto pit = device->protocols.find(is_extended ? "can2b" : "can");
+    if (pit == device->protocols.end() || pit->second == nullptr) return std::nullopt;
+    auto* protocol = pit->second;
+    if (!protocol->rpc_present) return std::nullopt;
+    auto sid = (direction == FCP_REQUEST) ? protocol->rpc.value().request_id : protocol->rpc.value().response_id;
 
-    std::map<std::string, double> signal_map = { { "id", _cfg_id },
-        { "dst", _dst_id } };
+    auto service = protocol->find_service(service_name);
+    if (service == nullptr) return std::nullopt;
+    if (!service->methods.contains(method_name)) return std::nullopt;
+    auto method = service->methods.at(method_name);
 
-    return common.msgs["req_get"]->encode_cmd(signal_map, dev_id, common.msgs["req_get"]->id);
+    data["service_id"] = service->id;
+    data["method_id"] = method->id;
+    auto argument = (direction == FCP_REQUEST) ? method->input : method->output;
+
+    return argument.encode_cmd(data, sid, is_extended);
 }
 
-std::optional<CanData> Fcp::encode_cfg_set(std::string dev_name, std::string cfg_name,
-    std::string dst_name, uint32_t data)
+FcpDevice* Fcp::get_device(int sid)
 {
-    if (this->devices.count(dev_name) == 0 || this->devices.count(dst_name) == 0 || this->devices[dst_name].cfgs.count(cfg_name) == 0 || this->common.msgs.count("req_set") == 0) {
-        return std::nullopt;
-    }
-
-    uint16_t _dst_id = this->devices[dst_name].id;
-    uint16_t _cfg_id = this->devices[dst_name].cfgs[cfg_name].id;
-    uint16_t dev_id = this->devices[dev_name].id;
-
-    std::map<std::string, double> signal_map = { { "id", _cfg_id },
-        { "dst", _dst_id },
-        { "data", data } };
-
-    return common.msgs["req_set"]->encode_cmd(signal_map, dev_id, common.msgs["req_set"]->id);
-}
-
-FcpDevice* Fcp::get_device(int deviceIdentifier)
-{
-
-    for (auto dev : this->devices) {
-        if (dev.second.id == deviceIdentifier) {
-            return &this->devices[dev.first];
-        }
+    for (auto dev : this->devices | std::views::values) {
+        if (dev->has_sid(sid)) return dev;
     }
     return nullptr;
 }
 
-FcpDevice Fcp::get_common()
+FcpDevice *Fcp::get_global()
 {
-    return this->common;
+    if (this->devices.contains("global")) return this->devices["global"];
+    return nullptr;
 }
 
 std::string Fcp::get_dev_name(uint32_t sid)
 {
-    int dev_id = get_dev_id(sid);
-    int count = this->dev_names.count(dev_id);
-
-    if (count)
-        return this->dev_names[dev_id];
-    else
-        return "";
+    auto device = get_device(sid);
+    if (!device) return "";
+    return device->name;
 }
 
 std::map<int, FcpMessage*> Fcp::get_msgs(void)
@@ -181,14 +173,17 @@ std::map<int, FcpMessage*> Fcp::get_msgs(void)
     return this->msgs;
 }
 
-std::pair<std::string, FcpSignal*> Fcp::get_signal(std::string name)
+std::pair<std::string, FcpSignal*> Fcp::get_signal(const std::string& name)
 {
-    for (auto dev : this->devices) {
-        for (auto msg : dev.second.msgs) {
-            for (auto signal : msg.second->signals_list) {
-                if (name.find(signal.first) != std::string::npos) {
-                    return std::make_pair(signal.first,
-                        &msg.second->signals_list[signal.first]);
+    for (auto &device: this->devices | std::views::values) {
+        for (auto& protocol: device->protocols | std::views::values) {
+            for (auto& msg : protocol->msgs | std::views::values) {
+                if (msg->signals_list.contains(name)) return std::make_pair(name, msg->signals_list.at(name));
+            }
+            for (auto& service : protocol->services | std::views::values) {
+                for (auto& method : service->methods | std::views::values) {
+                    if (method->input.signals_list.contains(name)) return std::make_pair(name, method->input.signals_list.at(name));
+                    if (method->output.signals_list.contains(name)) return std::make_pair(name, method->output.signals_list.at(name));
                 }
             }
         }
@@ -199,19 +194,13 @@ std::pair<std::string, FcpSignal*> Fcp::get_signal(std::string name)
 
 std::string Fcp::get_msg_name(uint32_t sid)
 {
-    std::optional<FcpDevice*> dev = get_device((get_dev_id(sid)));
-    if (!dev.has_value()) {
-        return "";
-    }
-
-    return dev.value()->get_message_name(get_msg_id(sid));
+    auto msg = get_msg(sid);
+    if (!msg) return "";
+    return msg->name;
 }
 
 FcpMessage* Fcp::get_msg(uint32_t sid)
 {
-    FcpDevice* dev = get_device((get_dev_id(sid)));
-    if (dev == nullptr) {
-        return nullptr;
-    }
-    return dev->get_message(get_msg_id(sid));
+    if (!this->msgs.contains(static_cast<int>(sid))) return nullptr;
+    return this->msgs[static_cast<int>(sid)];
 }
