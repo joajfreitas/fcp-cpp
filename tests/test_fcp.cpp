@@ -1,417 +1,552 @@
 #include <gtest/gtest.h>
+#include <pybind11/embed.h>
 
 #include "candata.h"
 #include "fcp.hpp"
 #include "fcp_device.hpp"
 #include "fcp_message.hpp"
 
+#include <map>
 #include <optional>
+#include <stdexcept>
 #include <string>
 
-using json = nlohmann::json;
-
 /*
- * Test configuration constants.
+ * The tests load `test_fcp.fcp` (FCP v3 DSL). Its layout is:
  *
- * send_cmd signal layout:
- *   id:   bits  0-15
- *   dst:  bits 16-23
- *   arg1: bits 24-39
- *   arg2: bits 40-55
- *   arg3: bits 56-63
+ *   device interface
+ *     can   : MotorStatus  (id 10)  speed:u16@0 torque:i16@16 temperature:u8@32
+ *             MotorMode    (id 11)  mode:enum(2 bits)@0
+ *             rpc request_id 100 / response_id 101, service MotorControl
+ *   device master
+ *     can   : Heartbeat    (id 20)  counter:u8@0 uptime:u32@8
+ *             rpc request_id 200 / response_id 201, service MotorControl
+ *     can2b : ExtendedInfo (id 4660, extended frame)  serial:u32@0
+ *   device silent
+ *     can   : SilentStatus (id 30)  flag:u8@0   (no rpc, no services)
+ *
+ *   service MotorControl @0
+ *     Move(MoveArgs)    @0 -> ResultValue   MoveArgs: target:u16@16 speed:u16@32
+ *                                                      flags:u8@48  (after the
+ *                                                      16 bit service/method header)
+ *     SetMode(MotorMode)@1 -> ResultValue   mode:enum@16
+ *     Stop              @2 -> ResultValue   (no input)
+ *     ResultValue: value:enum(1 bit)@16
+ *
+ * Every rpc frame starts with: service_id (bits 0-7) | method_id (bits 8-15).
+ *
+ * Path of the fcp file: override with -DFCP_TEST_FILE="..." at compile time.
  */
-static constexpr uint16_t INTERFACE_ID = 10;
-static constexpr uint16_t MASTER_ID = 5;
-static constexpr uint16_t CMD_ID = 3;
-static constexpr uint16_t SEND_CMD_ID = 61;
+#ifndef FCP_TEST_FILE
+#define FCP_TEST_FILE "test_fcp.fcp"
+#endif
 
-/* Config-related constants */
-static constexpr uint16_t CFG_ID = 7;
-static constexpr uint32_t CFG_VALUE = 0x01020304;
-static constexpr uint16_t REQ_GET_ID = 3;
-static constexpr uint16_t REQ_SET_ID = 5;
+/* Message ids */
+static constexpr uint32_t MOTOR_STATUS_ID = 10;
+static constexpr uint32_t MOTOR_MODE_ID = 11;
+static constexpr uint32_t HEARTBEAT_ID = 20;
+static constexpr uint32_t SILENT_STATUS_ID = 30;
+static constexpr uint32_t EXTENDED_INFO_ID = 4660;
 
-/* Command arguments used by the tests */
-static constexpr uint16_t CMD_ARG1 = 100;
-static constexpr uint16_t CMD_ARG2 = 200;
-static constexpr uint16_t CMD_ARG3 = 50;
+/* RPC ids */
+static constexpr uint32_t INTERFACE_REQ_ID = 100;
+static constexpr uint32_t INTERFACE_RES_ID = 101;
+static constexpr uint32_t MASTER_REQ_ID = 200;
+static constexpr uint32_t MASTER_RES_ID = 201;
 
-static json make_signal(std::string name, int start, int length)
+/* Service / method ids */
+static constexpr uint8_t MOTOR_CONTROL_ID = 0;
+static constexpr uint8_t MOVE_ID = 0;
+static constexpr uint8_t SET_MODE_ID = 1;
+static constexpr uint8_t STOP_ID = 2;
+
+/* Values used by the tests */
+static constexpr double SPEED = 1000; /* 0x03E8 */
+static constexpr double TORQUE = -250; /* 0xFF06 as i16 */
+static constexpr double TEMPERATURE = 75; /* 0x4B */
+static constexpr double MODE_RUN = 1;
+static constexpr double RESULT_SUCCESS = 0;
+static constexpr double RESULT_FAILURE = 1;
+static constexpr double MODE_BRAKE = 2;
+static constexpr double MOVE_TARGET = 0x1234;
+static constexpr double MOVE_SPEED = 0x0A0B;
+static constexpr double MOVE_FLAGS = 0x7F;
+static constexpr double SERIAL = 0x01020304;
+
+static SignalMap motor_status_signals()
 {
-    return json { { "name", name },
-        { "start", start },
-        { "length", length },
-        { "scale", 1 },
-        { "offset", 0 },
-        { "type", "unsigned" },
-        { "byte_order", "little_endian" },
-        { "mux", "" },
-        { "mux_count", 1 },
-        { "unit", "" },
-        { "comment", "" },
-        { "min_value", 0 },
-        { "max_value", 65535 } };
+    return { { "speed", SPEED }, { "torque", TORQUE }, { "temperature", TEMPERATURE } };
 }
 
-static json make_send_cmd_msg_json(uint16_t msg_id)
+static SignalMap move_args_signals()
 {
-    return json { { "name", "send_cmd" },
-        { "id", msg_id },
-        { "dlc", 8 },
-        { "frequency", 0 },
-        { "extended_frame", false },
-        { "signals", json { { "id", make_signal("id", 0, 16) }, { "dst", make_signal("dst", 16, 8) }, { "arg1", make_signal("arg1", 24, 16) }, { "arg2", make_signal("arg2", 40, 16) }, { "arg3", make_signal("arg3", 56, 8) } } } };
+    return { { "target", MOVE_TARGET }, { "speed", MOVE_SPEED }, { "flags", MOVE_FLAGS } };
 }
 
-static json make_device_json(std::string name, uint16_t id)
-{
-    return json { { "name", name },
-        { "id", id },
-        { "comment", "test device" },
-        { "msgs", json::object() },
-        { "cmds", json::object() },
-        { "cfgs", json::object() } };
-}
-
-static json make_cfg_json(std::string name, uint16_t id)
-{
-    return json { { "name", name }, { "id", id }, { "comment", "test cfg" } };
-}
-
-/*
- * Builds req_get/req_set common messages with the layout:
- *   id:   bits  0-15
- *   dst:  bits 16-23
- *   data: bits 24-55 (req_set only)
- */
-static json make_req_msg_json(std::string name, uint16_t msg_id)
-{
-    json signals = { { "id", make_signal("id", 0, 16) },
-        { "dst", make_signal("dst", 16, 8) } };
-
-    if (name == "req_set") {
-        signals["data"] = make_signal("data", 24, 32);
+/* Loads the fcp file once for the whole suite (the embedded python interpreter
+ * and the parser are slow compared with the encoding itself). */
+class FcpTest : public ::testing::Test {
+protected:
+    static void SetUpTestSuite()
+    {
+        fcp = new Fcp;
+        fcp->decompile(FCP_TEST_FILE);
     }
 
-    return json { { "name", name },
-        { "id", msg_id },
-        { "dlc", 8 },
-        { "frequency", 0 },
-        { "extended_frame", false },
-        { "signals", signals } };
-}
-
-/*
- * Builds a valid FCP config. `send_cmd_id` is the message id given to the
- * common "send_cmd" message; 0 turns the message off entirely.
- */
-static json make_config(uint16_t send_cmd_id)
-{
-    json devices;
-    devices["interface"] = make_device_json("interface", INTERFACE_ID);
-
-    json master = make_device_json("master", MASTER_ID);
-    master["cmds"]["cmd_1"] = json { { "name", "cmd_1" }, { "id", CMD_ID },
-        { "n_args", 3 }, { "comment", "test command" },
-        { "args", json::array() }, { "rets", json::array() } };
-    devices["master"] = master;
-
-    json common = json { { "name", "common" }, { "id", 0 },
-        { "comment", "common device" }, { "msgs", json::object() },
-        { "cmds", json::object() }, { "cfgs", json::object() } };
-    if (send_cmd_id > 0) {
-        common["msgs"]["send_cmd"] = make_send_cmd_msg_json(send_cmd_id);
+    static void TearDownTestSuite()
+    {
+        delete fcp;
+        fcp = nullptr;
     }
 
-    return json {
-        { "devices", devices }, { "common", common }, { "logs", json::object() }
+    static Fcp* fcp;
+};
+
+Fcp* FcpTest::fcp = nullptr;
+
+/* ------------------------------------------------------------------------- */
+/* decompile / lookups                                                       */
+/* ------------------------------------------------------------------------- */
+
+TEST_F(FcpTest, GivenValidFile_WhenDecompiling_AllDevicesAreLoaded)
+{
+    ASSERT_EQ(fcp->devices.size(), 3u);
+    EXPECT_EQ(fcp->devices.count("interface"), 1u);
+    EXPECT_EQ(fcp->devices.count("master"), 1u);
+    EXPECT_EQ(fcp->devices.count("silent"), 1u);
+}
+
+TEST_F(FcpTest, GivenValidFile_WhenDecompiling_AllMessagesAreIndexedBySid)
+{
+    auto msgs = fcp->get_msgs();
+
+    EXPECT_EQ(msgs.size(), 5u);
+    for (uint32_t sid : { MOTOR_STATUS_ID, MOTOR_MODE_ID, HEARTBEAT_ID,
+             SILENT_STATUS_ID, EXTENDED_INFO_ID }) {
+        EXPECT_EQ(msgs.count(sid), 1u) << "missing sid " << sid;
+    }
+}
+
+TEST_F(FcpTest, GivenValidFile_WhenDecompiling_MessageLayoutMatchesFile)
+{
+    FcpMessage* status = fcp->get_msg(MOTOR_STATUS_ID);
+    ASSERT_NE(status, nullptr);
+    EXPECT_EQ(status->name, "MotorStatus");
+    EXPECT_EQ(status->id, MOTOR_STATUS_ID);
+    EXPECT_EQ(status->dlc, 5);
+    EXPECT_FALSE(status->extended_frame);
+    ASSERT_EQ(status->signals_list.size(), 3u);
+    EXPECT_EQ(status->signals_list.at("speed")->get_start(), 0);
+    EXPECT_EQ(status->signals_list.at("speed")->get_length(), 16);
+    EXPECT_EQ(status->signals_list.at("torque")->get_start(), 16);
+    EXPECT_EQ(status->signals_list.at("torque")->get_length(), 16);
+    EXPECT_EQ(status->signals_list.at("torque")->get_type(), FCP_SIGNED);
+    EXPECT_EQ(status->signals_list.at("temperature")->get_start(), 32);
+    EXPECT_EQ(status->signals_list.at("temperature")->get_length(), 8);
+
+    FcpMessage* ext = fcp->get_msg(EXTENDED_INFO_ID);
+    ASSERT_NE(ext, nullptr);
+    EXPECT_TRUE(ext->extended_frame);
+}
+
+TEST_F(FcpTest, GivenValidFile_WhenCollectingIds_EveryIdIsUniqueAcrossDevicesAndProtocols)
+{
+    /* Ids are global: a standard and an extended frame can't share an id, and
+     * neither can messages and rpc request/response ids. */
+    std::map<uint32_t, std::string> owners;
+    size_t total = 0;
+
+    auto claim = [&](uint32_t id, const std::string& what) {
+        ++total;
+        auto [it, inserted] = owners.emplace(id, what);
+        EXPECT_TRUE(inserted) << "id " << id << " used by both '" << it->second
+                              << "' and '" << what << "'";
     };
+
+    for (auto& [dev_name, device] : fcp->devices) {
+        for (auto& [proto_name, protocol] : device->protocols) {
+            for (auto& [msg_name, msg] : protocol->msgs)
+                claim(msg->id, dev_name + "." + proto_name + "." + msg_name);
+            if (protocol->rpc.has_value()) {
+                claim(protocol->rpc->request_id, dev_name + "." + proto_name + ".rpc.request");
+                claim(protocol->rpc->response_id, dev_name + "." + proto_name + ".rpc.response");
+            }
+        }
+    }
+
+    /* 5 messages + 2 rpc blocks (request + response each) */
+    EXPECT_EQ(total, 9u);
+    EXPECT_EQ(owners.size(), total);
 }
 
-static json get_send_cmd_signal_map(double id, double dst, double arg1,
-    double arg2, double arg3)
+TEST_F(FcpTest, GivenSid_WhenLookingUpNames_ReturnsOwningDeviceAndMessage)
 {
-    return {
-        { "id", id }, { "dst", dst }, { "arg1", arg1 }, { "arg2", arg2 }, { "arg3", arg3 }
-    };
+    EXPECT_EQ(fcp->get_dev_name(MOTOR_STATUS_ID), "interface");
+    EXPECT_EQ(fcp->get_dev_name(HEARTBEAT_ID), "master");
+    EXPECT_EQ(fcp->get_dev_name(SILENT_STATUS_ID), "silent");
+    EXPECT_EQ(fcp->get_dev_name(INTERFACE_REQ_ID), "interface");
+    EXPECT_EQ(fcp->get_dev_name(MASTER_RES_ID), "master");
+
+    EXPECT_EQ(fcp->get_msg_name(MOTOR_STATUS_ID), "MotorStatus");
+    EXPECT_EQ(fcp->get_msg_name(HEARTBEAT_ID), "Heartbeat");
+}
+
+TEST_F(FcpTest, GivenUnknownSid_WhenLookingUp_ReturnsNothing)
+{
+    EXPECT_EQ(fcp->get_dev_name(999), "");
+    EXPECT_EQ(fcp->get_msg_name(999), "");
+    EXPECT_EQ(fcp->get_msg(999), nullptr);
+    EXPECT_EQ(fcp->get_device(999), nullptr);
+}
+
+TEST_F(FcpTest, GivenSignalName_WhenGettingSignal_FindsItInMessagesAndMethods)
+{
+    auto [name, signal] = fcp->get_signal("speed");
+    ASSERT_NE(signal, nullptr);
+    EXPECT_EQ(name, "speed");
+
+    /* "target" only exists as an argument of the Move method */
+    auto [arg_name, arg_signal] = fcp->get_signal("target");
+    ASSERT_NE(arg_signal, nullptr);
+    EXPECT_EQ(arg_name, "target");
+
+    auto [missing_name, missing_signal] = fcp->get_signal("does_not_exist");
+    EXPECT_EQ(missing_signal, nullptr);
+}
+
+TEST_F(FcpTest, GivenNonExistentFile_WhenDecompiling_NoDeviceIsLoaded)
+{
+    Fcp empty;
+    empty.decompile("this_file_does_not_exist.fcp");
+
+    EXPECT_TRUE(empty.devices.empty());
+    EXPECT_TRUE(empty.get_msgs().empty());
+}
+
+/* ------------------------------------------------------------------------- */
+/* encode_msg / decode_msg                                                   */
+/* ------------------------------------------------------------------------- */
+
+TEST_F(FcpTest, GivenValidSignals_WhenEncodingMsg_MessageIdAndDlcMatchTheFile)
+{
+    std::optional<CanData> msg = fcp->encode_msg("interface", "MotorStatus",
+        motor_status_signals(), false);
+
+    ASSERT_TRUE(msg.has_value());
+    EXPECT_EQ(msg->get_sid(), MOTOR_STATUS_ID);
+    EXPECT_EQ(msg->get_dlc(), 5);
+    EXPECT_FALSE(msg->is_extended_frame());
+}
+
+TEST_F(FcpTest, GivenValidSignals_WhenEncodingMsg_PayloadCarriesEverySignal)
+{
+    std::optional<CanData> msg = fcp->encode_msg("interface", "MotorStatus",
+        motor_status_signals(), false);
+
+    ASSERT_TRUE(msg.has_value());
+    /* speed: bits 0-15 | torque: bits 16-31 | temperature: bits 32-39 */
+    EXPECT_EQ(msg->get_data(0), 0xE8);
+    EXPECT_EQ(msg->get_data(1), 0x03);
+    EXPECT_EQ(msg->get_data(2), 0x06);
+    EXPECT_EQ(msg->get_data(3), 0xFF);
+    EXPECT_EQ(msg->get_data(4), 0x4B);
+    EXPECT_EQ(msg->get_data(5), 0x00);
+}
+
+TEST_F(FcpTest, GivenEnumSignal_WhenEncodingMsg_PayloadCarriesEnumValue)
+{
+    std::optional<CanData> msg = fcp->encode_msg("interface", "MotorMode",
+        { { "mode", MODE_RUN } }, false);
+
+    ASSERT_TRUE(msg.has_value());
+    EXPECT_EQ(msg->get_sid(), MOTOR_MODE_ID);
+    EXPECT_EQ(msg->get_dlc(), 1);
+    EXPECT_EQ(msg->get_data(0), 0x01);
+}
+
+TEST_F(FcpTest, GivenEncodedFrame_WhenDecodingMsg_DecodesAllSignals)
+{
+    std::optional<CanData> msg = fcp->encode_msg("interface", "MotorStatus",
+        motor_status_signals(), false);
+    ASSERT_TRUE(msg.has_value());
+
+    DecodedMsg decoded = fcp->decode_msg(*msg);
+
+    EXPECT_EQ(decoded.first, std::string("MotorStatus"));
+    ASSERT_EQ(decoded.second.count("speed"), 1u);
+    ASSERT_EQ(decoded.second.count("torque"), 1u);
+    ASSERT_EQ(decoded.second.count("temperature"), 1u);
+    EXPECT_EQ(decoded.second["speed"], SPEED);
+    EXPECT_EQ(decoded.second["torque"], TORQUE);
+    EXPECT_EQ(decoded.second["temperature"], TEMPERATURE);
+}
+
+TEST_F(FcpTest, GivenEncodedFrame_WhenDecodingViaFcpMessage_MatchesFcpDecode)
+{
+    std::optional<CanData> msg = fcp->encode_msg("master", "Heartbeat",
+        { { "counter", 9 }, { "uptime", SERIAL } }, false);
+    ASSERT_TRUE(msg.has_value());
+
+    FcpMessage* heartbeat = fcp->get_device(HEARTBEAT_ID)->get_message("Heartbeat");
+    ASSERT_NE(heartbeat, nullptr);
+
+    DecodedMsg decoded = heartbeat->decode_msg(*msg);
+    EXPECT_EQ(decoded.first, std::string("Heartbeat"));
+    EXPECT_EQ(decoded.second["counter"], 9.0);
+    EXPECT_EQ(decoded.second["uptime"], SERIAL);
+}
+
+TEST_F(FcpTest, GivenExtendedProtocol_WhenEncodingMsg_UsesExtendedFrame)
+{
+    std::optional<CanData> msg = fcp->encode_msg("master", "ExtendedInfo",
+        { { "serial", SERIAL } }, true);
+
+    ASSERT_TRUE(msg.has_value());
+    EXPECT_EQ(msg->get_sid(), EXTENDED_INFO_ID);
+    EXPECT_TRUE(msg->is_extended_frame());
+    EXPECT_EQ(msg->get_dlc(), 4);
+    EXPECT_EQ(msg->get_data(0), 0x04);
+    EXPECT_EQ(msg->get_data(1), 0x03);
+    EXPECT_EQ(msg->get_data(2), 0x02);
+    EXPECT_EQ(msg->get_data(3), 0x01);
+
+    DecodedMsg decoded = fcp->decode_msg(*msg);
+    EXPECT_EQ(decoded.first, std::string("ExtendedInfo"));
+    EXPECT_EQ(decoded.second["serial"], SERIAL);
+}
+
+TEST_F(FcpTest, GivenWrongProtocol_WhenEncodingMsg_ReturnsNoMessage)
+{
+    /* ExtendedInfo only exists in the can2b protocol, MotorStatus only in can */
+    EXPECT_FALSE(fcp->encode_msg("master", "ExtendedInfo", { { "serial", 1 } }, false)
+            .has_value());
+    EXPECT_FALSE(fcp->encode_msg("interface", "MotorStatus", motor_status_signals(), true)
+            .has_value());
+}
+
+TEST_F(FcpTest, GivenUnknownDeviceOrMessage_WhenEncodingMsg_ReturnsNoMessage)
+{
+    EXPECT_FALSE(fcp->encode_msg("unknown_dev", "MotorStatus", motor_status_signals(), false)
+            .has_value());
+    EXPECT_FALSE(fcp->encode_msg("interface", "UnknownMsg", motor_status_signals(), false)
+            .has_value());
+    /* message exists, but belongs to another device */
+    EXPECT_FALSE(fcp->encode_msg("master", "MotorStatus", motor_status_signals(), false)
+            .has_value());
+}
+
+TEST_F(FcpTest, GivenUnknownSid_WhenDecodingMsg_Throws)
+{
+    CanData msg(999, 1, (uint64_t)0);
+
+    EXPECT_THROW(fcp->decode_msg(msg), std::runtime_error);
+}
+
+TEST_F(FcpTest, GivenSignalMap_WhenEncodingViaFcpMessage_UsesMessageId)
+{
+    FcpMessage* status = fcp->get_msg(MOTOR_STATUS_ID);
+    ASSERT_NE(status, nullptr);
+
+    CanData msg = status->encode_msg(motor_status_signals());
+
+    EXPECT_EQ(msg.get_sid(), MOTOR_STATUS_ID);
+
+    DecodedMsg decoded = status->decode_msg(msg);
+    EXPECT_EQ(decoded.first, std::string("MotorStatus"));
+    EXPECT_EQ(decoded.second["speed"], SPEED);
+    EXPECT_EQ(decoded.second["torque"], TORQUE);
+    EXPECT_EQ(decoded.second["temperature"], TEMPERATURE);
+}
+
+/* ------------------------------------------------------------------------- */
+/* encode_cmd / decode_cmd (rpc)                                             */
+/* ------------------------------------------------------------------------- */
+
+TEST_F(FcpTest, GivenValidRequest_WhenEncodingCmd_MessageIdIsRequestId)
+{
+    std::optional<CanData> msg = fcp->encode_cmd("interface", "MotorControl", "Move",
+        FCP_REQUEST, move_args_signals(), false);
+
+    ASSERT_TRUE(msg.has_value());
+    EXPECT_EQ(msg->get_sid(), INTERFACE_REQ_ID);
+    EXPECT_EQ(msg->get_dlc(), 7);
+    EXPECT_FALSE(msg->is_extended_frame());
+}
+
+TEST_F(FcpTest, GivenValidRequest_WhenEncodingCmd_PayloadCarriesServiceMethodAndArgs)
+{
+    std::optional<CanData> msg = fcp->encode_cmd("interface", "MotorControl", "Move",
+        FCP_REQUEST, move_args_signals(), false);
+
+    ASSERT_TRUE(msg.has_value());
+    /* service_id: bits 0-7 | method_id: bits 8-15 | target: bits 16-31
+     * speed: bits 32-47 | flags: bits 48-55                            */
+    EXPECT_EQ(msg->get_data(0), MOTOR_CONTROL_ID);
+    EXPECT_EQ(msg->get_data(1), MOVE_ID);
+    EXPECT_EQ(msg->get_data(2), 0x34);
+    EXPECT_EQ(msg->get_data(3), 0x12);
+    EXPECT_EQ(msg->get_data(4), 0x0B);
+    EXPECT_EQ(msg->get_data(5), 0x0A);
+    EXPECT_EQ(msg->get_data(6), 0x7F);
+}
+
+TEST_F(FcpTest, GivenValidResponse_WhenEncodingCmd_MessageIdIsResponseId)
+{
+    std::optional<CanData> msg = fcp->encode_cmd("interface", "MotorControl", "SetMode",
+        FCP_RESPONSE, { { "value", RESULT_FAILURE } }, false);
+
+    ASSERT_TRUE(msg.has_value());
+    EXPECT_EQ(msg->get_sid(), INTERFACE_RES_ID);
+    EXPECT_EQ(msg->get_dlc(), 3);
+    EXPECT_EQ(msg->get_data(0), MOTOR_CONTROL_ID);
+    EXPECT_EQ(msg->get_data(1), SET_MODE_ID);
+    EXPECT_EQ(msg->get_data(2), 0x01);
+}
+
+TEST_F(FcpTest, GivenMethodWithoutInput_WhenEncodingRequest_OnlyCarriesHeader)
+{
+    std::optional<CanData> msg = fcp->encode_cmd("interface", "MotorControl", "Stop",
+        FCP_REQUEST, {}, false);
+
+    ASSERT_TRUE(msg.has_value());
+    EXPECT_EQ(msg->get_sid(), INTERFACE_REQ_ID);
+    EXPECT_EQ(msg->get_dlc(), 2);
+    EXPECT_EQ(msg->get_data(0), MOTOR_CONTROL_ID);
+    EXPECT_EQ(msg->get_data(1), STOP_ID);
+}
+
+TEST_F(FcpTest, GivenSameServiceOnTwoDevices_WhenEncodingCmd_EachUsesItsOwnRpcIds)
+{
+    std::optional<CanData> request = fcp->encode_cmd("master", "MotorControl", "Move",
+        FCP_REQUEST, move_args_signals(), false);
+    std::optional<CanData> response = fcp->encode_cmd("master", "MotorControl", "SetMode",
+        FCP_RESPONSE, { { "value", 0 } }, false);
+
+    ASSERT_TRUE(request.has_value());
+    ASSERT_TRUE(response.has_value());
+    EXPECT_EQ(request->get_sid(), MASTER_REQ_ID);
+    EXPECT_EQ(response->get_sid(), MASTER_RES_ID);
+}
+
+TEST_F(FcpTest, GivenEncodedRequest_WhenDecodingCmd_DecodesMethodAndAllSignals)
+{
+    std::optional<CanData> msg = fcp->encode_cmd("interface", "MotorControl", "Move",
+        FCP_REQUEST, move_args_signals(), false);
+    ASSERT_TRUE(msg.has_value());
+
+    DecodedMsg decoded = fcp->decode_cmd(*msg);
+
+    EXPECT_EQ(decoded.first, std::string("Move"));
+    ASSERT_EQ(decoded.second.count("service_id"), 1u);
+    ASSERT_EQ(decoded.second.count("method_id"), 1u);
+    ASSERT_EQ(decoded.second.count("target"), 1u);
+    ASSERT_EQ(decoded.second.count("speed"), 1u);
+    ASSERT_EQ(decoded.second.count("flags"), 1u);
+    EXPECT_EQ(decoded.second["service_id"], (double)MOTOR_CONTROL_ID);
+    EXPECT_EQ(decoded.second["method_id"], (double)MOVE_ID);
+    EXPECT_EQ(decoded.second["target"], MOVE_TARGET);
+    EXPECT_EQ(decoded.second["speed"], MOVE_SPEED);
+    EXPECT_EQ(decoded.second["flags"], MOVE_FLAGS);
+}
+
+TEST_F(FcpTest, GivenEncodedResponse_WhenDecodingCmd_UsesTheMethodOutput)
+{
+    std::optional<CanData> msg = fcp->encode_cmd("interface", "MotorControl", "Move",
+        FCP_RESPONSE, { { "value", RESULT_SUCCESS } }, false);
+    ASSERT_TRUE(msg.has_value());
+
+    DecodedMsg decoded = fcp->decode_cmd(*msg);
+
+    EXPECT_EQ(decoded.first, std::string("Move"));
+    EXPECT_EQ(decoded.second["service_id"], (double)MOTOR_CONTROL_ID);
+    EXPECT_EQ(decoded.second["method_id"], (double)MOVE_ID);
+    EXPECT_EQ(decoded.second["value"], RESULT_SUCCESS);
+    /* a response doesn't carry the request arguments */
+    EXPECT_EQ(decoded.second.count("target"), 0u);
 }
 
 /*
- * Builds an FCP config with config support: the "interface" device owns
- * `cfg_1`, and the common device carries `req_get`/`req_set` (unless their
- * ids are 0, which turns the message off entirely).
+ * Known issue in signal_parser.cpp: decode_signal() handles FCP_ENUM in the
+ * same branch as FCP_SIGNED, so an enum whose top bit is set is sign-extended
+ * (a 1 bit enum holding 1 decodes as -1, a 2 bit enum holding 2 as -2).
+ * Disabled until the decoder treats enums as unsigned; remove the DISABLED_
+ * prefix to check the fix.
  */
-static json make_config_with_cfgs(uint16_t send_cmd_id, uint16_t req_get_id,
-    uint16_t req_set_id)
+TEST_F(FcpTest, GivenEnumWithTopBitSet_WhenDecoding_ValueIsNotSignExtended)
 {
-    json config = make_config(send_cmd_id);
+    std::optional<CanData> response = fcp->encode_cmd("interface", "MotorControl", "Move",
+        FCP_RESPONSE, { { "value", RESULT_FAILURE } }, false);
+    std::optional<CanData> request = fcp->encode_cmd("interface", "MotorControl", "SetMode",
+        FCP_REQUEST, { { "mode", MODE_BRAKE } }, false);
+    ASSERT_TRUE(response.has_value());
+    ASSERT_TRUE(request.has_value());
 
-    json interface = config["devices"]["interface"];
-    interface["cfgs"]["cfg_1"] = make_cfg_json("cfg_1", CFG_ID);
-    config["devices"]["interface"] = interface;
-
-    if (req_get_id > 0) {
-        config["common"]["msgs"]["req_get"] = make_req_msg_json("req_get", req_get_id);
-    }
-    if (req_set_id > 0) {
-        config["common"]["msgs"]["req_set"] = make_req_msg_json("req_set", req_set_id);
-    }
-
-    return config;
+    EXPECT_EQ(fcp->decode_cmd(*response).second["value"], RESULT_FAILURE);
+    EXPECT_EQ(fcp->decode_cmd(*request).second["mode"], MODE_BRAKE);
 }
 
-TEST(FcpEncodeCmd, GivenValidConfig_WhenEncodingCmd_MessageIdIsSendCmdId)
+TEST_F(FcpTest, GivenMasterRequest_WhenDecodingCmd_IsRoutedToTheMasterRpc)
 {
-    Fcp fcp;
-    fcp.decompile(make_config(SEND_CMD_ID));
-
-    std::optional<CanData> msg = fcp.encode_cmd("interface", "cmd_1", "master",
-        CMD_ARG1, CMD_ARG2, CMD_ARG3);
-
-    ASSERT_TRUE(msg.has_value());
-    EXPECT_EQ(msg->get_sid(), (SEND_CMD_ID << 5) | INTERFACE_ID);
-    EXPECT_EQ(get_msg_id(msg->get_sid()), (uint32_t)SEND_CMD_ID);
-    EXPECT_EQ(get_dev_id(msg->get_sid()), (uint32_t)INTERFACE_ID);
-    EXPECT_EQ(msg->get_dlc(), 8);
-}
-
-TEST(FcpEncodeCmd, GivenValidConfig_WhenEncodingCmd_PayloadCarriesCmdIdAndDstId)
-{
-    Fcp fcp;
-    fcp.decompile(make_config(SEND_CMD_ID));
-
-    std::optional<CanData> msg = fcp.encode_cmd("interface", "cmd_1", "master",
-        CMD_ARG1, CMD_ARG2, CMD_ARG3);
-
-    ASSERT_TRUE(msg.has_value());
-    /* Signal layout:
-     * id: bits 0-15 | dst: bits 16-23 | arg1: bits 24-39
-     * arg2: bits 40-55 | arg3: bits 56-63                             */
-    EXPECT_EQ(msg->get_data(0), (uint16_t)CMD_ID);
-    EXPECT_EQ(msg->get_data(1), (uint16_t)(MASTER_ID | (CMD_ARG1 << 8)));
-    EXPECT_EQ(msg->get_data(2),
-        (uint16_t)((CMD_ARG1 >> 8) | ((CMD_ARG2 & 0xFF) << 8)));
-    EXPECT_EQ(msg->get_data(3), (uint16_t)((CMD_ARG2 >> 8) | (CMD_ARG3 << 8)));
-}
-
-TEST(FcpEncodeCmd, GivenEncodedCmdFrame_WhenDecodingViaSendCmd_DecodesAllSignals)
-{
-    Fcp fcp;
-    json config = make_config(SEND_CMD_ID);
-    fcp.decompile(config);
-
-    std::optional<CanData> msg = fcp.encode_cmd("interface", "cmd_1", "master",
-        CMD_ARG1, CMD_ARG2, CMD_ARG3);
+    std::optional<CanData> msg = fcp->encode_cmd("master", "MotorControl", "SetMode",
+        FCP_REQUEST, { { "mode", MODE_RUN } }, false);
     ASSERT_TRUE(msg.has_value());
 
-    FcpMessage send_cmd;
-    send_cmd.decompile(config["common"]["msgs"]["send_cmd"]);
+    DecodedMsg decoded = fcp->decode_cmd(*msg);
 
-    DecodedMsg decoded = send_cmd.decode_msg(*msg);
-    EXPECT_EQ(decoded.first, std::string("send_cmd"));
-    ASSERT_EQ(decoded.second.count("id"), 1u);
-    ASSERT_EQ(decoded.second.count("dst"), 1u);
-    ASSERT_EQ(decoded.second.count("arg1"), 1u);
-    ASSERT_EQ(decoded.second.count("arg2"), 1u);
-    ASSERT_EQ(decoded.second.count("arg3"), 1u);
-    EXPECT_EQ(decoded.second["id"], (double)CMD_ID);
-    EXPECT_EQ(decoded.second["dst"], (double)MASTER_ID);
-    EXPECT_EQ(decoded.second["arg1"], (double)CMD_ARG1);
-    EXPECT_EQ(decoded.second["arg2"], (double)CMD_ARG2);
-    EXPECT_EQ(decoded.second["arg3"], (double)CMD_ARG3);
+    EXPECT_EQ(decoded.first, std::string("SetMode"));
+    EXPECT_EQ(decoded.second["mode"], MODE_RUN);
 }
 
-TEST(FcpEncodeCmd, GivenUnknownDeviceOrCommand_WhenEncodingCmd_ReturnsNoMessage)
+TEST_F(FcpTest, GivenUnknownRpcSid_WhenDecodingCmd_Throws)
 {
-    Fcp fcp;
-    fcp.decompile(make_config(SEND_CMD_ID));
+    CanData msg(999, 2, (uint64_t)0);
 
-    EXPECT_FALSE(fcp.encode_cmd("unknown_dev", "cmd_1", "master", CMD_ARG1,
-                        CMD_ARG2, CMD_ARG3)
+    EXPECT_THROW(fcp->decode_cmd(msg), std::runtime_error);
+}
+
+TEST_F(FcpTest, GivenUnknownDeviceServiceOrMethod_WhenEncodingCmd_ReturnsNoMessage)
+{
+    EXPECT_FALSE(fcp->encode_cmd("unknown_dev", "MotorControl", "Move", FCP_REQUEST,
+                        move_args_signals(), false)
             .has_value());
-    EXPECT_FALSE(fcp.encode_cmd("interface", "cmd_1", "unknown_dev", CMD_ARG1,
-                        CMD_ARG2, CMD_ARG3)
+    EXPECT_FALSE(fcp->encode_cmd("interface", "UnknownService", "Move", FCP_REQUEST,
+                        move_args_signals(), false)
             .has_value());
-    EXPECT_FALSE(fcp.encode_cmd("interface", "unknown_cmd", "master", CMD_ARG1,
-                        CMD_ARG2, CMD_ARG3)
+    EXPECT_FALSE(fcp->encode_cmd("interface", "MotorControl", "UnknownMethod", FCP_REQUEST,
+                        move_args_signals(), false)
             .has_value());
 }
 
-TEST(FcpEncodeCmd, GivenNoSendCmdInCommon_WhenEncodingCmd_ReturnsNoMessage)
+TEST_F(FcpTest, GivenDeviceWithoutRpc_WhenEncodingCmd_ReturnsNoMessage)
 {
-    Fcp fcp;
-    fcp.decompile(make_config(0));
-
-    EXPECT_FALSE(fcp.encode_cmd("interface", "cmd_1", "master", CMD_ARG1,
-                        CMD_ARG2, CMD_ARG3)
+    /* "silent" has a can protocol but no rpc block */
+    EXPECT_FALSE(fcp->encode_cmd("silent", "MotorControl", "Move", FCP_REQUEST,
+                        move_args_signals(), false)
             .has_value());
 }
 
-TEST(FcpMessageEncodeCmd, GivenSignalMap_WhenEncodingCmd_UsesProvidedMsgId)
+TEST_F(FcpTest, GivenProtocolWithoutRpc_WhenEncodingExtendedCmd_ReturnsNoMessage)
 {
-    json config = make_config(SEND_CMD_ID);
-
-    FcpMessage send_cmd;
-    send_cmd.decompile(config["common"]["msgs"]["send_cmd"]);
-
-    const uint8_t dev_id = 7;
-    const uint32_t msg_id = 63;
-    CanData msg = send_cmd.encode_cmd(
-        get_send_cmd_signal_map(CMD_ID, MASTER_ID, CMD_ARG1, CMD_ARG2, CMD_ARG3),
-        dev_id, msg_id);
-
-    EXPECT_EQ(get_msg_id(msg.get_sid()), msg_id);
-    EXPECT_EQ(get_dev_id(msg.get_sid()), (uint32_t)dev_id);
-
-    DecodedMsg decoded = send_cmd.decode_msg(msg);
-    EXPECT_EQ(decoded.first, std::string("send_cmd"));
-    EXPECT_EQ(decoded.second["id"], (double)CMD_ID);
-    EXPECT_EQ(decoded.second["dst"], (double)MASTER_ID);
-    EXPECT_EQ(decoded.second["arg1"], (double)CMD_ARG1);
-    EXPECT_EQ(decoded.second["arg2"], (double)CMD_ARG2);
-    EXPECT_EQ(decoded.second["arg3"], (double)CMD_ARG3);
-}
-
-TEST(FcpEncodeCfgGet, GivenValidConfig_WhenEncodingCfgGet_MessageIdIsReqGetId)
-{
-    Fcp fcp;
-    fcp.decompile(make_config_with_cfgs(SEND_CMD_ID, REQ_GET_ID, REQ_SET_ID));
-
-    std::optional<CanData> msg = fcp.encode_cfg_get("master", "cfg_1", "interface");
-
-    ASSERT_TRUE(msg.has_value());
-    EXPECT_EQ(msg->get_sid(), (REQ_GET_ID << 5) | MASTER_ID);
-    EXPECT_EQ(get_msg_id(msg->get_sid()), (uint32_t)REQ_GET_ID);
-    EXPECT_EQ(get_dev_id(msg->get_sid()), (uint32_t)MASTER_ID);
-    EXPECT_EQ(msg->get_dlc(), 8);
-}
-
-TEST(FcpEncodeCfgGet, GivenValidConfig_WhenEncodingCfgGet_PayloadCarriesCfgIdAndDstId)
-{
-    Fcp fcp;
-    fcp.decompile(make_config_with_cfgs(SEND_CMD_ID, REQ_GET_ID, REQ_SET_ID));
-
-    std::optional<CanData> msg = fcp.encode_cfg_get("master", "cfg_1", "interface");
-
-    ASSERT_TRUE(msg.has_value());
-    /* Signal layout: id: bits 0-15 | dst: bits 16-23 */
-    EXPECT_EQ(msg->get_data(0), (uint16_t)CFG_ID);
-    EXPECT_EQ(msg->get_data(1), (uint16_t)INTERFACE_ID);
-    EXPECT_EQ(msg->get_data(2), (uint16_t)0);
-    EXPECT_EQ(msg->get_data(3), (uint16_t)0);
-}
-
-TEST(FcpEncodeCfgGet, GivenEncodedCfgGetFrame_WhenDecodingViaReqGet_DecodesAllSignals)
-{
-    json config = make_config_with_cfgs(SEND_CMD_ID, REQ_GET_ID, REQ_SET_ID);
-    Fcp fcp;
-    fcp.decompile(config);
-
-    std::optional<CanData> msg = fcp.encode_cfg_get("master", "cfg_1", "interface");
-    ASSERT_TRUE(msg.has_value());
-
-    FcpMessage req_get;
-    req_get.decompile(config["common"]["msgs"]["req_get"]);
-
-    DecodedMsg decoded = req_get.decode_msg(*msg);
-    EXPECT_EQ(decoded.first, std::string("req_get"));
-    ASSERT_EQ(decoded.second.count("id"), 1u);
-    ASSERT_EQ(decoded.second.count("dst"), 1u);
-    EXPECT_EQ(decoded.second["id"], (double)CFG_ID);
-    EXPECT_EQ(decoded.second["dst"], (double)INTERFACE_ID);
-}
-
-TEST(FcpEncodeCfgGet, GivenUnknownDeviceOrCfg_WhenEncodingCfgGet_ReturnsNoMessage)
-{
-    Fcp fcp;
-    fcp.decompile(make_config_with_cfgs(SEND_CMD_ID, REQ_GET_ID, REQ_SET_ID));
-
-    EXPECT_FALSE(fcp.encode_cfg_get("unknown_dev", "cfg_1", "interface").has_value());
-    EXPECT_FALSE(fcp.encode_cfg_get("master", "cfg_1", "unknown_dev").has_value());
-    EXPECT_FALSE(fcp.encode_cfg_get("master", "unknown_cfg", "interface").has_value());
-}
-
-TEST(FcpEncodeCfgGet, GivenNoReqGetInCommon_WhenEncodingCfgGet_ReturnsNoMessage)
-{
-    Fcp fcp;
-    fcp.decompile(make_config_with_cfgs(SEND_CMD_ID, 0, REQ_SET_ID));
-
-    EXPECT_FALSE(fcp.encode_cfg_get("master", "cfg_1", "interface").has_value());
-}
-
-TEST(FcpEncodeCfgSet, GivenValidConfig_WhenEncodingCfgSet_MessageIdIsReqSetId)
-{
-    Fcp fcp;
-    fcp.decompile(make_config_with_cfgs(SEND_CMD_ID, REQ_GET_ID, REQ_SET_ID));
-
-    std::optional<CanData> msg = fcp.encode_cfg_set("master", "cfg_1", "interface",
-        CFG_VALUE);
-
-    ASSERT_TRUE(msg.has_value());
-    EXPECT_EQ(msg->get_sid(), (REQ_SET_ID << 5) | MASTER_ID);
-    EXPECT_EQ(get_msg_id(msg->get_sid()), (uint32_t)REQ_SET_ID);
-    EXPECT_EQ(get_dev_id(msg->get_sid()), (uint32_t)MASTER_ID);
-    EXPECT_EQ(msg->get_dlc(), 8);
-}
-
-TEST(FcpEncodeCfgSet, GivenValidConfig_WhenEncodingCfgSet_PayloadCarriesValue)
-{
-    Fcp fcp;
-    fcp.decompile(make_config_with_cfgs(SEND_CMD_ID, REQ_GET_ID, REQ_SET_ID));
-
-    std::optional<CanData> msg = fcp.encode_cfg_set("master", "cfg_1", "interface",
-        CFG_VALUE);
-
-    ASSERT_TRUE(msg.has_value());
-    /* Signal layout:
-     * id: bits 0-15 | dst: bits 16-23 | data: bits 24-55      */
-    EXPECT_EQ(msg->get_data(0), (uint16_t)CFG_ID);
-    EXPECT_EQ(msg->get_data(1), (uint16_t)(INTERFACE_ID | ((CFG_VALUE & 0xFF) << 8)));
-    EXPECT_EQ(msg->get_data(2), (uint16_t)((CFG_VALUE >> 8) & 0xFFFF));
-    EXPECT_EQ(msg->get_data(3), (uint16_t)((CFG_VALUE >> 24) & 0xFF));
-}
-
-TEST(FcpEncodeCfgSet, GivenEncodedCfgSetFrame_WhenDecodingViaReqSet_DecodesAllSignals)
-{
-    json config = make_config_with_cfgs(SEND_CMD_ID, REQ_GET_ID, REQ_SET_ID);
-    Fcp fcp;
-    fcp.decompile(config);
-
-    std::optional<CanData> msg = fcp.encode_cfg_set("master", "cfg_1", "interface",
-        CFG_VALUE);
-    ASSERT_TRUE(msg.has_value());
-
-    FcpMessage req_set;
-    req_set.decompile(config["common"]["msgs"]["req_set"]);
-
-    DecodedMsg decoded = req_set.decode_msg(*msg);
-    EXPECT_EQ(decoded.first, std::string("req_set"));
-    ASSERT_EQ(decoded.second.count("id"), 1u);
-    ASSERT_EQ(decoded.second.count("dst"), 1u);
-    ASSERT_EQ(decoded.second.count("data"), 1u);
-    EXPECT_EQ(decoded.second["id"], (double)CFG_ID);
-    EXPECT_EQ(decoded.second["dst"], (double)INTERFACE_ID);
-    EXPECT_EQ(decoded.second["data"], (double)CFG_VALUE);
-}
-
-TEST(FcpEncodeCfgSet, GivenUnknownDeviceOrCfg_WhenEncodingCfgSet_ReturnsNoMessage)
-{
-    Fcp fcp;
-    fcp.decompile(make_config_with_cfgs(SEND_CMD_ID, REQ_GET_ID, REQ_SET_ID));
-
-    EXPECT_FALSE(fcp.encode_cfg_set("unknown_dev", "cfg_1", "interface", CFG_VALUE)
+    /* "master" has rpc on can, but its can2b protocol has none; and "interface"
+     * has no can2b protocol at all */
+    EXPECT_FALSE(fcp->encode_cmd("master", "MotorControl", "Move", FCP_REQUEST,
+                        move_args_signals(), true)
             .has_value());
-    EXPECT_FALSE(fcp.encode_cfg_set("master", "cfg_1", "unknown_dev", CFG_VALUE)
-            .has_value());
-    EXPECT_FALSE(fcp.encode_cfg_set("master", "unknown_cfg", "interface", CFG_VALUE)
+    EXPECT_FALSE(fcp->encode_cmd("interface", "MotorControl", "Move", FCP_REQUEST,
+                        move_args_signals(), true)
             .has_value());
 }
 
-TEST(FcpEncodeCfgSet, GivenNoReqSetInCommon_WhenEncodingCfgSet_ReturnsNoMessage)
+/*
+ * Own the embedded python interpreter here instead of letting Fcp::decompile
+ * create it lazily in a static object. That way the interpreter is finalized
+ * before main() returns, not during static destruction (where it can crash at
+ * exit). Fcp::decompile detects the running interpreter and reuses it.
+ */
+int main(int argc, char** argv)
 {
-    Fcp fcp;
-    fcp.decompile(make_config_with_cfgs(SEND_CMD_ID, REQ_GET_ID, 0));
+    pybind11::scoped_interpreter interpreter;
 
-    EXPECT_FALSE(fcp.encode_cfg_set("master", "cfg_1", "interface", CFG_VALUE)
-            .has_value());
+    ::testing::InitGoogleTest(&argc, argv);
+    return RUN_ALL_TESTS();
 }
