@@ -76,6 +76,12 @@ void FcpSignal::decompile(const py::object& data)
     this->signal.scale = get_or<double>(data, "scale", 1.0);
     this->signal.start = py::cast<uint16_t>(data.attr("bitstart"));
     this->signal.type = this->getType(py::cast<std::string>(data.attr("type").attr("type")));
+    if (this->signal.type == FCP_ENUM) {
+        py::object extended = data.attr("extended_data");
+        if (py::isinstance<py::dict>(extended)
+            && get_or<bool>(py::cast<py::dict>(extended), "signed", false))
+            this->signal.type = FCP_ENUM_SIGNED;
+    }
     this->name = py::cast<std::string>(data.attr("name"));
 }
 

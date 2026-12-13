@@ -20,7 +20,7 @@ typedef enum _fcp_type {
     FCP_FLOAT,
     FCP_DOUBLE,
 	FCP_ENUM,
-	FCP_STRUCT
+	FCP_ENUM_SIGNED
 } fcp_type_t;
 
 typedef struct _signal {

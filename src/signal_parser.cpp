@@ -153,10 +153,11 @@ uint64_t decode_endian_conv(uint64_t word, fcp_signal_t signal)
     {                                                                 \
         uint64_t word = msg.get_word();                               \
         switch (signal.type) {                                        \
+        case FCP_ENUM:                                                \
         case FCP_UNSIGNED:                                            \
             return (_type)apply_linear_##_type(                       \
                 decode_endian_conv(word, signal), signal);            \
-        case FCP_ENUM:                                                \
+        case FCP_ENUM_SIGNED:                                         \
         case FCP_SIGNED:                                              \
             return (_type)apply_linear_##_type(                       \
                 bitfield_sign_conv(                                   \
@@ -190,11 +191,12 @@ fcp_type_generic(decode_signal)
         float d32 = 0;                                                                  \
         double d64 = 0;                                                                 \
         switch (signal.type) {                                                          \
+        case FCP_ENUM:                                                                  \
         case FCP_UNSIGNED:                                                              \
             /* scale in double first, then round: no truncation before scaling */      \
             return encode_endian_conv(                                                  \
                 (uint64_t)llround(apply_linear_double((double)value, signal)), signal); \
-        case FCP_ENUM:                                                                  \
+        case FCP_ENUM_SIGNED:                                                           \
         case FCP_SIGNED:                                                                \
             return encode_endian_conv(                                                  \
                 (uint64_t)(int64_t)llround(apply_linear_double((double)value, signal)),\
