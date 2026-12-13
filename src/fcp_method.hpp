@@ -1,11 +1,8 @@
 #ifndef __FCP_METHOD_H__
 #define __FCP_METHOD_H__
 
-#include <pybind11/pybind11.h>
-
 #include "fcp_argument.hpp"
-
-namespace py = pybind11;
+#include "python_wrapper.h"
 
 class FcpMethod {
 public:

@@ -9,6 +9,8 @@
 
 class CanData {
 public:
+    CanData() = default;
+
     CanData(uint32_t sid, uint8_t dlc, std::array<uint8_t, 8> data, bool extended_frame)
     : sid(sid & 0x1FFFFFFF)
     , extended_frame(extended_frame)

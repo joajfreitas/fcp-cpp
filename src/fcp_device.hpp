@@ -2,13 +2,10 @@
 #define __FCP_DEVICE_H__
 
 #include <stdlib.h>
-#include <pybind11/pybind11.h>
-#include <pybind11/stl_bind.h>
 
 #include "fcp_protocol.hpp"
 #include "fcp_message.hpp"
-
-namespace py = pybind11;
+#include "python_wrapper.h"
 
 class FcpDevice {
 public:

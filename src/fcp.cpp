@@ -17,11 +17,6 @@
 #include "fcp_message.hpp"
 #include "fcp_argument.hpp"
 #include "fcp_enum.hpp"
-#include <pybind11/embed.h>
-#include <pybind11/stl.h>
-#include <Python.h>
-
-namespace py = pybind11;
 
 static std::unique_ptr<py::scoped_interpreter> global_vm;
 

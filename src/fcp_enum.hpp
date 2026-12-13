@@ -2,10 +2,7 @@
 #define __FCP_ENUM__
 
 #include <map>
-
-#include "pybind11/pybind11.h"
-
-namespace py = pybind11;
+#include "python_wrapper.h"
 
 class FcpEnum {
 public:

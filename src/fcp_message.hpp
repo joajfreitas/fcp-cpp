@@ -1,12 +1,9 @@
 #ifndef __FCP_MESSAGE_H__
 #define __FCP_MESSAGE_H__
 
-#include <pybind11/pybind11.h>
-
 #include "candata.h"
 #include "fcp_signal.hpp"
-
-namespace py = pybind11;
+#include "python_wrapper.h"
 
 class FcpMessage {
 public:
@@ -23,6 +20,8 @@ public:
 
     std::pair<std::string, std::map<std::string, double>> decode_msg(CanData msg);
     CanData encode_msg(const std::map<std::string, double>& decoded_msg);
+
+    void add_signal(FcpSignal* new_signal);
 };
 
 #endif

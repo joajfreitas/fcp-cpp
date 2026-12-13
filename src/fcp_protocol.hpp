@@ -4,7 +4,7 @@
 #include <map>
 #include <optional>
 #include <string>
-#include <pybind11/pybind11.h>
+#include "python_wrapper.h"
 #include <vector>
  
 #include "fcp_message.hpp"
@@ -17,8 +17,6 @@ struct FcpRpc {
     uint32_t request_id  = 0;
     uint32_t response_id = 0;
 };
-
-namespace py = pybind11;
 
 class FcpProtocol {
 public:

@@ -11,6 +11,7 @@
 #include "fcp_device.hpp"
 #include "fcp_enum.hpp"
 #include "fcp_message.hpp"
+#include "python_wrapper.h"
 
 using SignalMap = std::map<std::string, double>;
 using DecodedMsg = std::pair<std::string, SignalMap>;

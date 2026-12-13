@@ -5,9 +5,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string>
-#include <pybind11/pybind11.h>
-
-namespace py = pybind11;
+#include "python_wrapper.h"
 
 #include "candata.h"
 

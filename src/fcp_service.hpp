@@ -3,10 +3,7 @@
 
 #include "fcp_method.hpp"
 #include <stdlib.h>
-#include <pybind11/pybind11.h>
-#include <pybind11/stl_bind.h>
-
-namespace py = pybind11;
+#include "python_wrapper.h"
 
 class FcpService {
 public:

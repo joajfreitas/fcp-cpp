@@ -125,3 +125,8 @@ CanData FcpMessage::encode_msg(const std::map<std::string, double>& decoded_msg)
     return CanData(this->id, this->dlc, word, this->extended_frame);
 }
 
+void FcpMessage::add_signal(FcpSignal* new_signal)
+{
+    this->signals_list[new_signal->name] = new_signal;
+}
+
