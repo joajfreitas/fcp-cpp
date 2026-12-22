@@ -124,3 +124,11 @@ int FcpArgument::get_dlc(const py::list& d) {
     if ((start + size) % 8 != 0) return ((size + start) / 8) + 1;
     return ((size + start) / 8);
 }
+
+FcpArgument::~FcpArgument() { clear(); }
+
+void FcpArgument::clear()
+{
+    for (auto& [key, item] : signals_list) delete item;
+    signals_list.clear();
+}

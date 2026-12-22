@@ -111,3 +111,11 @@ std::map<int, FcpMessage*> FcpDevice::get_msgs() {
 
     return msgs;
 }
+
+FcpDevice::~FcpDevice() { clear(); }
+
+void FcpDevice::clear()
+{
+    for (auto& [key, item] : protocols) delete item;
+    protocols.clear();
+}

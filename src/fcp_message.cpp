@@ -130,3 +130,10 @@ void FcpMessage::add_signal(FcpSignal* new_signal)
     this->signals_list[new_signal->name] = new_signal;
 }
 
+FcpMessage::~FcpMessage() { clear(); }
+
+void FcpMessage::clear()
+{
+    for (auto& [key, item] : signals_list) delete item;
+    signals_list.clear();
+}

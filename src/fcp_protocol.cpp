@@ -1,3 +1,4 @@
+#include <set>
 #include "fcp_protocol.hpp"
 
 namespace {
@@ -112,4 +113,26 @@ FcpService* FcpProtocol::find_service(int id) {
 
 std::map<int, FcpMessage*> FcpProtocol::get_msgs() {
     return this->msgs_by_id;
+}
+
+FcpProtocol::~FcpProtocol() { clear(); }
+
+void FcpProtocol::clear()
+{
+    // msgs and msgs_by_id share the same objects: delete each one only once
+    std::set<FcpMessage*> msgs_owned;
+    for (auto& [key, item] : msgs) msgs_owned.insert(item);
+    for (auto& [key, item] : msgs_by_id) msgs_owned.insert(item);
+    for (auto* item : msgs_owned) delete item;
+    msgs.clear();
+    msgs_by_id.clear();
+    // services and services_by_id share the same objects: delete each one only once
+    std::set<FcpService*> services_owned;
+    for (auto& [key, item] : services) services_owned.insert(item);
+    for (auto& [key, item] : services_by_id) services_owned.insert(item);
+    for (auto* item : services_owned) delete item;
+    services.clear();
+    services_by_id.clear();
+    rpc.reset();
+    rpc_present = false;
 }

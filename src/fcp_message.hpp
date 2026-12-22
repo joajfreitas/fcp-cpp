@@ -7,6 +7,12 @@
 
 class FcpMessage {
 public:
+    FcpMessage() = default;
+    ~FcpMessage();               // frees the objects owned by this class
+    void clear();
+    FcpMessage(const FcpMessage&) = delete;
+    FcpMessage& operator=(const FcpMessage&) = delete;
+
     uint32_t id;
     int dlc;
     int frequency;

@@ -1,3 +1,4 @@
+#include <set>
 #include "fcp_service.hpp"
 
 void FcpService::decompile(const py::object &data, const py::object &fcp, const py::object &encoder) {
@@ -14,4 +15,17 @@ void FcpService::decompile(const py::object &data, const py::object &fcp, const 
         this->methods[fcp_method->name] = fcp_method;
         this->methods_by_id[method_id] = fcp_method;
     }
+}
+
+FcpService::~FcpService() { clear(); }
+
+void FcpService::clear()
+{
+    // methods and methods_by_id share the same objects: delete each one only once
+    std::set<FcpMethod*> methods_owned;
+    for (auto& [key, item] : methods) methods_owned.insert(item);
+    for (auto& [key, item] : methods_by_id) methods_owned.insert(item);
+    for (auto* item : methods_owned) delete item;
+    methods.clear();
+    methods_by_id.clear();
 }

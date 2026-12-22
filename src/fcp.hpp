@@ -25,6 +25,12 @@ typedef enum _fcp_direction {
 
 class Fcp {
 public:
+    Fcp() = default;
+    ~Fcp();               // frees the objects owned by this class
+    void clear();
+    Fcp(const Fcp&) = delete;
+    Fcp& operator=(const Fcp&) = delete;
+
     std::map<std::string, FcpDevice*> devices;
     std::map<std::string, FcpEnum*> enums;
 

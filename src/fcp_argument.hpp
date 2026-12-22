@@ -7,6 +7,12 @@
 
 class FcpArgument {
 public:
+    FcpArgument() = default;
+    ~FcpArgument();               // frees the objects owned by this class
+    void clear();
+    FcpArgument(const FcpArgument&) = delete;
+    FcpArgument& operator=(const FcpArgument&) = delete;
+
     std::string name;
     int dlc;
     std::map<std::string, FcpSignal*> signals_list;

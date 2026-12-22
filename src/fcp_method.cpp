@@ -61,3 +61,13 @@ void FcpMethod::decompile(const py::object& data, const py::object& fcp, const p
     arg_output->decompile(impl.value(), encoder);
     this->output = arg_output;
 }
+
+FcpMethod::~FcpMethod() { clear(); }
+
+void FcpMethod::clear()
+{
+    delete input;
+    delete output;
+    input = nullptr;
+    output = nullptr;
+}

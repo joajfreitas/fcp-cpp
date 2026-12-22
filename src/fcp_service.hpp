@@ -7,6 +7,12 @@
 
 class FcpService {
 public:
+    FcpService() = default;
+    ~FcpService();               // frees the objects owned by this class
+    void clear();
+    FcpService(const FcpService&) = delete;
+    FcpService& operator=(const FcpService&) = delete;
+
     int id;
     std::string name;
     std::map<std::string, FcpMethod*> methods;

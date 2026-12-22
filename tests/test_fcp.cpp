@@ -223,11 +223,10 @@ TEST_F(FcpTest, GivenSignalName_WhenGettingSignal_FindsItInMessagesAndMethods)
 
 TEST_F(FcpTest, GivenNonExistentFile_WhenDecompiling_NoDeviceIsLoaded)
 {
-    Fcp empty;
-    empty.decompile("this_file_does_not_exist.fcp");
-
-    EXPECT_TRUE(empty.devices.empty());
-    EXPECT_TRUE(empty.get_msgs().empty());
+    Fcp fcp;
+    EXPECT_THROW(fcp.decompile("this_file_does_not_exist.fcp"), std::runtime_error);
+    EXPECT_TRUE(fcp.devices.empty());
+    EXPECT_TRUE(fcp.get_msgs().empty());
 }
 
 /* ------------------------------------------------------------------------- */
@@ -631,10 +630,9 @@ TEST_F(FcpTest, GivenEnumValueFromFcpEnum_WhenEncodedAndDecoded_NameIsRecovered)
 
 TEST_F(FcpTest, GivenNonExistentFile_WhenDecompiling_NoEnumIsLoaded)
 {
-    Fcp empty;
-    empty.decompile("this_file_does_not_exist.fcp");
-
-    EXPECT_TRUE(empty.enums.empty());
+    Fcp fcp;
+    EXPECT_THROW(fcp.decompile("this_file_does_not_exist.fcp"), std::runtime_error);
+    EXPECT_TRUE(fcp.enums.empty());
 }
 
 /* ------------------------------------------------------------------------- */

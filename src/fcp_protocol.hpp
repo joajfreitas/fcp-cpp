@@ -20,6 +20,12 @@ struct FcpRpc {
 
 class FcpProtocol {
 public:
+    FcpProtocol() = default;
+    ~FcpProtocol();               // frees the objects owned by this class
+    void clear();
+    FcpProtocol(const FcpProtocol&) = delete;
+    FcpProtocol& operator=(const FcpProtocol&) = delete;
+
     std::string name;                               // "can", "can2b", ...
     std::map<std::string, FcpMessage*> msgs;        // impl name -> message
     std::map<int, FcpMessage*> msgs_by_id;          // impl id   -> message

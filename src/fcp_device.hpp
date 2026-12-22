@@ -9,6 +9,12 @@
 
 class FcpDevice {
 public:
+    FcpDevice() = default;
+    ~FcpDevice();               // frees the objects owned by this class
+    void clear();
+    FcpDevice(const FcpDevice&) = delete;
+    FcpDevice& operator=(const FcpDevice&) = delete;
+
     std::string name;
     std::map<std::string, FcpProtocol*> protocols;
 

@@ -1,4 +1,4 @@
-﻿#include <fstream>
+#include <fstream>
 #include <iostream>
 
 #include <optional>
@@ -30,6 +30,7 @@ void Fcp::decompile(const std::string &filename)
 {
     ensure_interpreter();
 
+    this->clear(); // free the result of a previous decompile
     this->msgs = {};
 
     try {
@@ -62,8 +63,8 @@ void Fcp::decompile(const std::string &filename)
         }
 
     } catch (const py::error_already_set& e) {
-        std::cerr << e.what() << std::endl;
-        return;
+        // Report the failure to the caller instead of hiding it
+        throw std::runtime_error(e.what());
     }
 }
 
@@ -202,4 +203,19 @@ FcpMessage* Fcp::get_msg(uint32_t sid)
 {
     if (!this->msgs.contains(static_cast<int>(sid))) return nullptr;
     return this->msgs[static_cast<int>(sid)];
+}
+
+Fcp::~Fcp() { clear(); }
+
+void Fcp::clear()
+{
+    // msgs and global_msgs only point to messages owned by the devices
+    msgs.clear();
+    global_msgs.clear();
+    dev_names.clear();
+
+    for (auto& [name, device] : devices) delete device;
+    devices.clear();
+    for (auto& [name, fcp_enum] : enums) delete fcp_enum;
+    enums.clear();
 }
