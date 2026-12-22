@@ -10,6 +10,9 @@ TESTDIR := tests/
 OBJECTS := $(addprefix $(OBJDIR), $(C_SOURCES:.c=.o))
 OBJECTS += $(addprefix $(OBJDIR), $(CPP_SOURCES:.cpp=.o))
 
+PY_CFLAGS  := $(shell python3-config --includes)
+PY_LDFLAGS := $(shell python3-config --ldflags --embed)
+
 TESTS := $(addprefix $(TESTDIR), $(CPP_TESTS:.cpp=.o))
 
 INCLUDES := src
@@ -26,10 +29,10 @@ OPT := -g
 	gcc -I$(INCLUDES) $(OPT) -c -fPIC $< -o $@
 
 %.o: %.cpp
-	$(CC) -I$(INCLUDES) $(OPT) -c -fPIC $< -o $@
+	$(CC) -I$(INCLUDES) $(PY_CFLAGS) $(OPT) -c -fPIC $< -o $@
 
 fcp-cpp.so: $(OBJECTS)
-	$(CC) $(OPT) $^ -shared -o $@
+	$(CC) $(OPT) $^ -shared $(PY_LDFLAGS) -o $@
 
 # Format all C/C++ source and header files. Excluded from formatting:
 # - signal_parser* : legacy reasons (see exclusion below)
@@ -61,11 +64,11 @@ clean:
 	rm -rf tests/*.o
 
 $(TESTS): tests/%.o: tests/%.cpp
-	$(CC) -I$(INCLUDES) $(OPT) $(GTEST_CFLAGS) -c $< -o $@
+	$(CC) -std=c++17 -I$(INCLUDES) $(PY_CFLAGS) $(OPT) $(GTEST_CFLAGS) -c $< -o $@
 
 test: $(OBJECTS) $(TESTS)
 	@echo "Linking tests..."
-	$(CC) $(OPT) $^ $(GTEST_LIBS) -o test_exec
+	$(CC) $(OPT) $^ $(GTEST_LIBS) $(PY_LDFLAGS) -o test_exec
 	@echo "Running tests..."
 	@./test_exec
 

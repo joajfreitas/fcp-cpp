@@ -34,13 +34,11 @@ namespace {
 
 void FcpMethod::decompile(const py::object& data, const py::object& fcp, const py::object& encoder)
 {
-    FcpArgument arg_output = {};
     this->name = py::cast<std::string>(data.attr("name"));
     this->id = py::cast<int>(data.attr("id"));
     this->name_input = get_input(data);
     this->name_output = py::cast<std::string>(data.attr("output"));
 
-    FcpArgument arg_input = {};
     auto target = py::object();
 
     if (this->name_input.has_value()) {
@@ -52,12 +50,14 @@ void FcpMethod::decompile(const py::object& data, const py::object& fcp, const p
         }
     }
 
-    arg_input.decompile(target, encoder);
+    auto* arg_input = new FcpArgument;
+    arg_input->decompile(target, encoder);
     this->input = arg_input;
 
     py::object struct_ = fcp.attr("get_struct")(this->name_output);
     py::object enum_ = fcp.attr("get_enum")(this->name_output);
     auto impl = get_impl(struct_, enum_, fcp);
-    arg_output.decompile(impl.value(), encoder);
+    auto* arg_output = new FcpArgument;
+    arg_output->decompile(impl.value(), encoder);
     this->output = arg_output;
 }

@@ -43,7 +43,7 @@ public:
     std::map<int, FcpMessage*> get_msgs(void);
 
     std::pair<std::string, FcpSignal*> get_signal(const std::string& name);
-    FcpDevice* get_device(int deviceIdentifier);
+    FcpDevice* get_device(int sid);
     FcpDevice* get_global();
 
     FcpMessage* get_msg(uint32_t sid);

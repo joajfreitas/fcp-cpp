@@ -77,13 +77,17 @@ DecodedMsg Fcp::decode_msg(CanData msg) {
     return it->second->decode_msg(msg);
 }
 DecodedMsg Fcp::decode_cmd(CanData msg) {
-    uint32_t sid = msg.get_sid();
+    auto sid = msg.get_sid();
+    auto extended = msg.is_extended_frame();
 
     FcpProtocol* protocol = nullptr;
     fcp_direction direction = FCP_RESPONSE;
     for (auto& device : this->devices | std::views::values) {
         if (!device->has_rpc_id(sid)) continue;
-        protocol = device->get_protocol_rpc(sid);
+        auto protocol_ = device->protocols.find(extended ? "can2b" : "can");
+
+        if (protocol_ == device->protocols.end()) break;
+        protocol = protocol_->second;
 
         direction = (protocol->rpc.value().request_id == sid) ? FCP_REQUEST : FCP_RESPONSE;
         break;
@@ -99,7 +103,7 @@ DecodedMsg Fcp::decode_cmd(CanData msg) {
     auto* method = protocol->services_by_id.at(service_id)->methods_by_id.at(method_id);
     auto& arg = (direction == FCP_REQUEST) ? method->input : method->output;
 
-    return std::make_pair(method->name, arg.decode_cmd(msg));
+    return std::make_pair(method->name, arg->decode_cmd(msg));
 }
 
 std::optional<CanData> Fcp::encode_msg(const std::string& dev_name, const std::string& msg_name,
@@ -139,7 +143,7 @@ std::optional<CanData> Fcp::encode_cmd(std::string dev_name, std::string service
     data["method_id"] = method->id;
     auto argument = (direction == FCP_REQUEST) ? method->input : method->output;
 
-    return argument.encode_cmd(data, sid, is_extended);
+    return argument->encode_cmd(data, sid, is_extended);
 }
 
 FcpDevice* Fcp::get_device(int sid)
@@ -177,8 +181,8 @@ std::pair<std::string, FcpSignal*> Fcp::get_signal(const std::string& name)
             }
             for (auto& service : protocol->services | std::views::values) {
                 for (auto& method : service->methods | std::views::values) {
-                    if (method->input.signals_list.contains(name)) return std::make_pair(name, method->input.signals_list.at(name));
-                    if (method->output.signals_list.contains(name)) return std::make_pair(name, method->output.signals_list.at(name));
+                    if (method->input->signals_list.contains(name)) return std::make_pair(name, method->input->signals_list.at(name));
+                    if (method->output->signals_list.contains(name)) return std::make_pair(name, method->output->signals_list.at(name));
                 }
             }
         }

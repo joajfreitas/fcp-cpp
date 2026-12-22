@@ -14,14 +14,6 @@ public:
 
     void decompile(const py::object& data, const py::object& fcp, const py::object& encoder);
 
-    FcpService *get_service(int service_id);
-    FcpService *get_service(const std::string& service_name);
-    std::string get_service_name(int service_id);
-
-    FcpMethod *get_method(int service_id, int method_id);
-    FcpMethod *get_method(std::string service_name, std::string method_name);
-    std::string get_method_name(int service_id, int method_id);
-
     FcpMessage* get_message(int msg_id);
     FcpMessage* get_message(std::string msg_name);
     std::string get_message_name(int msg_id);

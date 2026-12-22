@@ -9,9 +9,9 @@ public:
     int id;
     std::string name;
     std::optional<std::string> name_input;
-    FcpArgument input;
+    FcpArgument* input;
     std::string name_output;
-    FcpArgument output;
+    FcpArgument* output;
 
     void decompile(const py::object &data, const py::object &fcp, const py::object &encoder);
 };

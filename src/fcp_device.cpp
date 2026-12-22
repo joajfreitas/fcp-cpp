@@ -24,62 +24,6 @@ void FcpDevice::decompile(const py::object& data, const py::object& fcp, const p
     }
 }
 
-FcpService* FcpDevice::get_service(int service_id)
-{
-    for (const auto items: this->protocols | std::views::values) {
-        auto service = items->find_service(service_id);
-        if (service != nullptr) return service;
-    }
-
-    return nullptr;
-}
-
-FcpService* FcpDevice::get_service(const std::string& service_name)
-{
-    for (const auto items: this->protocols | std::views::values) {
-        if (!items->services.contains(service_name)) continue;
-        return items->services[service_name];
-    }
-
-    return nullptr;
-}
-
-std::string FcpDevice::get_service_name(int service_id)
-{
-    FcpService* service = get_service(service_id);
-    if (service == nullptr) return "";
-    return service->name;
-}
-
-
-FcpMethod* FcpDevice::get_method(int service_id, int method_id)
-{
-    FcpService* service = get_service(service_id);
-    if (service == nullptr) return nullptr;
-    if (!service->methods_by_id.contains(method_id)) return nullptr;
-    FcpMethod* method = service->methods_by_id[method_id];
-
-    return method;
-}
-
-FcpMethod* FcpDevice::get_method(std::string service_name, std::string method_name)
-{
-    FcpService* service = get_service(service_name);
-    if (service == nullptr) return nullptr;
-    if (!service->methods.contains(method_name)) return nullptr;
-    FcpMethod* method = service->methods[method_name];
-
-    return method;
-}
-
-std::string FcpDevice::get_method_name(int service_id, int method_id)
-{
-    FcpMethod* method = get_method(service_id, method_id);
-    if (method == nullptr) return "";
-
-    return method->name;
-}
-
 FcpMessage* FcpDevice::get_message(int msg_id)
 {
     for (const auto items: this->protocols | std::views::values) {

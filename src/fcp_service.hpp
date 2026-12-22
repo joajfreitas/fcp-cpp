@@ -13,8 +13,6 @@ public:
     std::map<int, FcpMethod*> methods_by_id;
 
     void decompile(const py::object &data, const py::object &fcp, const py::object &encoder);
-
-
 };
 
 #endif
